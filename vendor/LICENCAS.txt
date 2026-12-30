@@ -1,0 +1,3 @@
+three.js: MIT, https://threejs.org
+supabase-js: MIT, https://github.com/supabase/supabase-js
+Fontes Bodoni Moda, Cinzel, Marcellus e Hanken Grotesk: SIL Open Font License 1.1

@@ -1,0 +1,29 @@
+/* Página de perfil: foto com moldura, nível, selo em destaque e coleção de selos. */
+(function () {
+  'use strict';
+  const S = window.Selos, cap = t => t[0].toUpperCase() + t.slice(1), num = (s, n) => s.id === 'pulseira' ? n + '%' : s.id === 'tempo' ? n + ' anos' : n, frase = s => cap(s.desc.replace(/^% (das|das pulseiras)/, m => m.slice(2)));
+  const passo = s => s.falta && !s.n ? s.falta : s.prox ? `${num(s, s.n)} de ${num(s, s.prox)} para ${S.METAIS[s.nivel].nome}` : 'Nível máximo';
+  const pct = s => { const a = s.nivel ? s.niveis[s.nivel - 1] : 0; return s.prox ? Math.max(3, Math.min(100, (s.n - (s.nivel ? a : 0)) / (s.prox - (s.nivel ? a : 0)) * 100)) : 100; };
+  function ficha(s) { return `<button type="button" class="slB${s.nivel ? '' : ' falta'}" data-selo="${s.id}">${S.selo(s)}<b>${esc(s.nome)}</b><span>${s.nivel ? S.METAIS[s.nivel - 1].nome : 'A conquistar'}</span><i><u style="width:${pct(s)}%"></u></i><small>${esc(passo(s))}</small></button>`; }
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+  /* cabeçalho usado no perfil e na coleção dos confrades */
+  function topo(u, l, op = {}) { const d = S.destaque(l, u.destaque), p = S.patente(l), g = S.ganhos(l).filter(s => op.meu || !s.privado); return `<div class="pfTopo">${S.avatar(u, d, op.tam || 176)}<div class="pfDados">${op.h2 ? `<h2>${esc(u.nome || 'Confrade')}</h2>` : `<h1>${esc(u.nome || (op.meu ? 'Meu perfil' : 'Confrade'))}</h1>`}${u.cidade ? `<p>${esc(u.cidade)}</p>` : ''}${d ? `<p class="pfDes">${esc(d.nome)}<span>${S.METAIS[d.nivel - 1].nome}</span></p>` : ''}<div class="pfNv" title="${p.xp} pontos"><b>Nível ${p.nivel}</b><i><u style="width:${(p.xp - p.de) / (p.ate - p.de) * 100}%"></u></i><span>${p.ate - p.xp} pontos para o nível ${p.nivel + 1}</span></div>${u.sobre ? `<p class="pfSobre">${esc(u.sobre)}</p>` : ''}${op.botoes || ''}</div></div>${op.mini && g.length ? `<div class="pfMini">${g.slice(0, 8).map(s => `<span title="${esc(s.nome)}, ${S.METAIS[s.nivel - 1].nome}">${S.selo(s)}</span>`).join('')}${op.link ? `<a class="liga" href="${op.link}">Ver ${g.length === 1 ? 'o selo' : `os ${g.length} selos`}</a>` : ''}</div>` : ''}`; }
+
+  function pagina(main, ctx, u, meu) {
+    const { dlg, dia, nomeP, recado, ocupado } = ctx, l = ctx.selos(u.id).filter(s => meu || !s.privado), g = S.ganhos(l), falta = l.filter(s => !s.nivel).sort((a, b) => b.n / b.prox - a.n / a.prox), quant = S.METAIS.map((m, i) => g.filter(s => s.nivel === i + 1).length);
+    main.innerHTML = `<section class="faixa pfFaixa">${topo(u, l, { meu, botoes: `<div class="bts">${meu ? '<a class="bt" href="#conta">Editar perfil</a>' : ''}<a class="bt vaz" href="${meu ? '#colecao' : '#confrade-' + esc(u.id)}">Ver coleção</a></div>` })}</section>
+    <section class="faixa"><div class="cab"><div><h2>${g.length === 1 ? '1 selo conquistado' : g.length + ' selos conquistados'}</h2><p>${g.length ? S.METAIS.map((m, i) => quant[i] ? quant[i] + ' ' + m.nome.toLowerCase() : '').filter(Boolean).reverse().join(', ') + '.' : meu ? 'Adicione relógios à coleção para ganhar o primeiro.' : 'Nenhum selo ainda.'}</p></div></div>${S.GRUPOS.map(k => { const v = g.filter(s => s.grupo === k); return v.length ? `<h3 class="slG">${k}</h3><div class="slGr">${v.map(ficha).join('')}</div>` : ''; }).join('')}</section>
+    ${meu ? `<section class="faixa"><h2>A conquistar</h2><p style="margin:8px 0 4px">Cada marca tem cinco selos, que começam a contar no primeiro relógio dela. Com 5 Seikos, por exemplo, você ganha o Fã de Carteirinha; com 10, vira Seikoholic.</p><div class="slGr" style="margin-top:18px">${falta.map(ficha).join('')}</div><p class="vNota" style="margin-top:22px">Réplicas e peças de exemplo não contam para nenhum selo.</p></section>` : ''}`;
+    main.querySelectorAll('[data-selo]').forEach(b => b.onclick = () => abre(l.find(s => s.id === b.dataset.selo)));
+    function abre(s) {
+      const v = u.vistos?.[s.id], atual = S.destaque(l, u.destaque), nomes = s.nomes || []; dlg.className = '';
+      dlg.innerHTML = `<div class="slD"><div class="slDt">${S.selo(s)}<div><h2 id="dlgT">${esc(s.nome)}</h2><p>${esc(frase(s))}: <b>${num(s, s.n)}</b>${s.nota ? `<br>${esc(s.nota)}` : ''}</p>${v?.[1] ? `<p>Conquistado em ${dia(v[1])}</p>` : ''}${s.privado ? '<p>Só você vê este selo, porque ele usa os valores da coleção.</p>' : ''}</div></div>
+      <ol class="slN">${s.niveis.map((t, i) => `<li class="${s.nivel > i ? 'ok' : ''}">${S.selo(s, { nivel: i + 1 })}<b>${esc(nomes[i] || S.METAIS[i].nome)}</b><span>${nomes[i] ? S.METAIS[i].nome + ': ' : ''}${s.id === 'pulseira' ? t + '%' : s.id === 'tempo' ? t + ' anos' : nomes[i] ? t : t === 1 ? '1 ou mais' : t + ' ou mais'}</span></li>`).join('')}</ol>
+      ${s.ids.length ? `<div><h3>Contam para este selo</h3><p>${s.ids.slice(0, 14).map(i => `<a href="#peca-${esc(i)}">${esc(nomeP(i))}</a>`).join(', ')}${s.ids.length > 14 ? ` e mais ${s.ids.length - 14}` : ''}.</p></div>` : ''}<p class="erro" role="alert"></p><div class="bts">${meu && s.nivel && !s.privado ? (atual?.id === s.id && u.destaque === s.id ? '<button class="bt vaz" id="slAuto">Voltar ao destaque automático</button>' : atual?.id === s.id ? '<span class="slJa">Em destaque na sua foto</span>' : '<button class="bt" id="slDes">Usar na moldura da foto</button>') : ''}<button class="bt vaz" data-x>Fechar</button></div></div>`; dlg.showModal();
+      const muda = (id, t) => e => ocupado(e.currentTarget, async () => { const n = await ctx.salvar({ destaque: id }); dlg.close(); recado(t); pagina(main, ctx, n, meu); ctx.fotos(); }, dlg.querySelector('.erro')); const a = dlg.querySelector('#slDes'), b = dlg.querySelector('#slAuto'); if (a) a.onclick = muda(s.id, 'Selo em destaque.'); if (b) b.onclick = muda('', 'O selo mais alto volta a ser o destaque.');
+    }
+    ctx.fotos();
+  }
+  window.Perfil = { pagina, topo };
+})();
