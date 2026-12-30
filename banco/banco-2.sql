@@ -1,0 +1,615 @@
+-- Pitacos no relógio da casa. A semana vai de domingo a sábado; no domingo sai o resultado e abre a próxima.
+create or replace function public.semana_atual() returns date language sql stable set search_path = '' as $$ select public.hoje() - extract(dow from public.hoje())::int $$;
+create table if not exists public.pitacos (
+  id uuid primary key default gen_random_uuid(),
+  autor uuid not null default auth.uid() references public.perfis(id) on delete cascade,
+  semana date not null default public.semana_atual(),
+  parte text not null check (char_length(parte) between 1 and 30),
+  opcao text not null default '' check (char_length(opcao) <= 40),
+  texto text not null default '' check (char_length(texto) <= 280),
+  aplicado_em timestamptz,
+  criado_em timestamptz not null default now(),
+  check (opcao <> '' or char_length(texto) > 0)
+);
+create index if not exists pitacos_semana on public.pitacos(semana);
+create table if not exists public.pitacos_votos (
+  pitaco_id uuid not null references public.pitacos(id) on delete cascade,
+  perfil_id uuid not null references public.perfis(id) on delete cascade,
+  voto smallint not null check (voto in (-1, 0, 1)),
+  primary key (pitaco_id, perfil_id)
+);
+create table if not exists public.casa_mudancas (
+  id bigint generated always as identity primary key,
+  config jsonb not null check (pg_column_size(config) < 2000),
+  descricao text not null default '' check (char_length(descricao) <= 300),
+  pitaco_id uuid references public.pitacos(id) on delete set null,
+  criado_em timestamptz not null default now()
+);
+alter table public.pitacos enable row level security;
+alter table public.pitacos_votos enable row level security;
+alter table public.casa_mudancas enable row level security;
+revoke all on public.pitacos, public.pitacos_votos, public.casa_mudancas from anon, authenticated;
+
+create or replace function public.pitacos_lista() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select case when not public.eu_aprovado() then '[]'::jsonb else coalesce((select jsonb_agg(to_jsonb(x) order by x.semana desc, x.criado_em) from (
+    select p.id, p.autor, p.semana, p.parte, p.opcao, p.texto, p.aplicado_em, p.criado_em,
+      (select count(*) from public.pitacos_votos v where v.pitaco_id = p.id and v.voto = 1) as pos,
+      (select count(*) from public.pitacos_votos v where v.pitaco_id = p.id and v.voto = 0) as neu,
+      (select count(*) from public.pitacos_votos v where v.pitaco_id = p.id and v.voto = -1) as neg,
+      (select v.voto from public.pitacos_votos v where v.pitaco_id = p.id and v.perfil_id = auth.uid()) as meu
+    from public.pitacos p where p.semana >= public.semana_atual() - 56) x), '[]'::jsonb) end $$;
+create or replace function public.dar_pitaco(p_parte text, p_opcao text, p_texto text) returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare novo uuid;
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
+  if (select count(*) from public.pitacos where autor = auth.uid() and semana = public.semana_atual()) >= 5 then raise exception 'Você já deu 5 pitacos nesta semana. No domingo começa outra.'; end if;
+  if p_opcao <> '' and exists (select 1 from public.pitacos where semana = public.semana_atual() and parte = p_parte and opcao = p_opcao) then raise exception 'Alguém já deu esse pitaco nesta semana. Vote nele.'; end if;
+  insert into public.pitacos (autor, parte, opcao, texto) values (auth.uid(), p_parte, coalesce(p_opcao, ''), left(coalesce(p_texto, ''), 280)) returning id into novo;
+  insert into public.pitacos_votos values (novo, auth.uid(), 1);
+  return novo;
+end $$;
+create or replace function public.votar_pitaco(p_pitaco uuid, p_voto integer) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
+  if not exists (select 1 from public.pitacos where id = p_pitaco and semana = public.semana_atual()) then raise exception 'A votação deste pitaco já terminou.'; end if;
+  if p_voto is null then delete from public.pitacos_votos where pitaco_id = p_pitaco and perfil_id = auth.uid();
+  else insert into public.pitacos_votos values (p_pitaco, auth.uid(), p_voto) on conflict (pitaco_id, perfil_id) do update set voto = excluded.voto; end if;
+end $$;
+create or replace function public.apagar_pitaco(p_pitaco uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  delete from public.pitacos where id = p_pitaco and public.eu_aprovado() and ((autor = auth.uid() and semana = public.semana_atual()) or public.eu_admin());
+  if not found then raise exception 'Este pitaco não pode mais ser apagado.'; end if;
+end $$;
+create or replace function public.mudar_casa(p_config jsonb, p_descricao text, p_pitaco uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.eu_admin() then raise exception 'Só a administração muda o relógio da casa.'; end if;
+  if p_config is not null then insert into public.casa_mudancas (config, descricao, pitaco_id) values (p_config, left(coalesce(p_descricao, ''), 300), p_pitaco); end if;
+  if p_pitaco is not null then update public.pitacos set aplicado_em = now() where id = p_pitaco; end if;
+end $$;
+-- O desenho atual do relógio da casa é público; o histórico, só dos confrades
+create or replace function public.casa_atual() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('config', coalesce((select config from public.casa_mudancas order by id desc limit 1), '{}'::jsonb),
+    'historico', case when public.eu_aprovado() then coalesce((select jsonb_agg(jsonb_build_object('descricao', h.descricao, 'criado_em', h.criado_em) order by h.id desc) from (select * from public.casa_mudancas order by id desc limit 20) h), '[]'::jsonb) else '[]'::jsonb end) $$;
+
+-- Copa de relógios: uma por mês, a partir do primeiro domingo. Cinco fases: 7, 7, 7, 4 e 3 dias.
+-- O banco sorteia as marcas, confere os votos e fecha cada fase quando alguém abre a página.
+create table if not exists public.copas (
+  mes date primary key,
+  inicio date not null,
+  titulo text not null check (char_length(titulo) between 1 and 50),
+  grupos jsonb not null check (pg_column_size(grupos) < 6000),
+  resultados jsonb not null default '{}'::jsonb,
+  criado_em timestamptz not null default now()
+);
+create table if not exists public.copa_votos (
+  mes date not null references public.copas(mes) on delete cascade,
+  fase smallint not null check (fase between 1 and 5),
+  jogo smallint not null check (jogo between 0 and 15),
+  perfil_id uuid not null references public.perfis(id) on delete cascade,
+  lado smallint not null check (lado in (0, 1)),
+  primary key (mes, fase, jogo, perfil_id)
+);
+create table if not exists public.copa_chaves (
+  mes date not null references public.copas(mes) on delete cascade,
+  perfil_id uuid not null references public.perfis(id) on delete cascade,
+  escolhas text not null check (escolhas ~ '^[01]{0,31}$'),
+  primary key (mes, perfil_id)
+);
+alter table public.copas enable row level security;
+alter table public.copa_votos enable row level security;
+alter table public.copa_chaves enable row level security;
+revoke all on public.copas, public.copa_votos, public.copa_chaves from anon, authenticated;
+
+-- A mesma lista de site/js/copa.js
+create or replace function public.copa_banco() returns jsonb language sql immutable set search_path = '' as $$ select '[{"nome": "Brasileiras", "marcas": ["Technos", "Seculus", "Condor", "Statera", "Roue", "Terranova", "Saint Germain"]}, {"nome": "Japonesas", "marcas": ["Seiko", "Citizen", "Orient", "Casio", "Grand Seiko", "Orient Star", "Credor"]}, {"nome": "Aventura", "marcas": ["G-Shock", "Garmin", "Suunto", "Luminox", "Victorinox", "Timex", "Marathon"]}, {"nome": "Suíças acessíveis", "marcas": ["Tissot", "Swatch", "Certina", "Mido", "Hamilton", "Glycine", "Rado"]}, {"nome": "Mergulho", "marcas": ["Doxa", "Squale", "Zodiac", "Aquastar", "Panerai", "Vostok"]}, {"nome": "Microbrands", "marcas": ["Baltic", "Lorier", "Halios", "Farer", "Studio Underd0g", "Venezianico", "Traska"]}, {"nome": "Chinesas", "marcas": ["San Martin", "Sea-Gull", "Pagani Design", "Addiesdive", "Berny", "Cadisen", "Steeldive"]}, {"nome": "Suíças de prestígio", "marcas": ["Rolex", "Omega", "Breitling", "IWC", "TAG Heuer", "Zenith", "Tudor", "Longines"]}, {"nome": "Alta relojoaria", "marcas": ["Patek Philippe", "Audemars Piguet", "Vacheron Constantin", "Breguet", "Blancpain", "Jaeger-LeCoultre", "Girard-Perregaux"]}, {"nome": "Independentes", "marcas": ["F.P. Journe", "Greubel Forsey", "MB&F", "H. Moser & Cie.", "De Bethune", "Urwerk", "Voutilainen"]}, {"nome": "Alemãs", "marcas": ["Nomos", "Sinn", "Junghans", "Laco", "Stowa", "Glashütte Original", "A. Lange & Söhne"]}, {"nome": "Joalheria e moda", "marcas": ["Cartier", "Bulgari", "Chopard", "Piaget", "Hermès", "Chanel"]}]'::jsonb $$;
+create or replace function public.copa_fase(p_inicio date) returns integer
+language sql stable set search_path = '' as $$
+  select case when d < 0 then 0 when d < 7 then 1 when d < 14 then 2 when d < 21 then 3 when d < 25 then 4 when d < 28 then 5 else 6 end from (select public.hoje() - p_inicio as d) x $$;
+create or replace function public.copa_inicio(p_mes date) returns date
+language sql immutable set search_path = '' as $$ select p_mes + ((7 - extract(dow from p_mes)::int) % 7) $$;
+create or replace function public.copa_lado(r jsonb, f integer, j integer, s integer) returns integer
+language sql immutable set search_path = '' as $$ select case when f = 1 then 2 * j + s else (r->((f - 1)::text)->(2 * j + s)->>'v')::int end $$;
+create or replace function public.copa_criar(p_mes date) returns void
+language plpgsql security definer set search_path = '' as $$
+declare antes jsonb; g jsonb; meses text[] := array['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+begin
+  if exists (select 1 from public.copas where mes = p_mes) then return; end if;
+  select grupos into antes from public.copas where mes = (p_mes - interval '1 month')::date; antes := coalesce(antes, '[]'::jsonb);
+  -- o que ficou de fora no mês anterior entra primeiro
+  select jsonb_agg(jsonb_build_object('nome', c.nome, 'marcas', (
+      select jsonb_agg(m.v order by random()) from (select x.v from jsonb_array_elements_text(c.marcas) x(v)
+        order by exists (select 1 from jsonb_array_elements(antes) a where a->'marcas' ? x.v), random() limit 4) m)) order by random()) into g
+  from (select b.v->>'nome' as nome, b.v->'marcas' as marcas from jsonb_array_elements(public.copa_banco()) b(v)
+    order by exists (select 1 from jsonb_array_elements(antes) a where a->>'nome' = b.v->>'nome'), random() limit 8) c;
+  insert into public.copas (mes, inicio, titulo, grupos) values (p_mes, public.copa_inicio(p_mes), 'Copa de ' || meses[extract(month from p_mes)::int], g) on conflict do nothing;
+end $$;
+-- Fecha as fases encerradas. Empate: quem somou mais votos na copa; persistindo, sorteio fixo.
+create or replace function public.copa_apurar(p_mes date) returns void
+language plpgsql security definer set search_path = '' as $$
+declare c public.copas; r jsonb; l jsonb; f int; j int; a int; b int; na int; nb int; sa int; sb int;
+begin
+  select * into c from public.copas where mes = p_mes for update; r := c.resultados;
+  for f in 1..least(public.copa_fase(c.inicio) - 1, 5) loop
+    continue when r ? f::text; l := '[]'::jsonb;
+    for j in 0..(16 / (2 ^ (f - 1))::int - 1) loop
+      a := public.copa_lado(r, f, j, 0); b := public.copa_lado(r, f, j, 1);
+      select count(*) filter (where v.lado = 0), count(*) filter (where v.lado = 1) into na, nb from public.copa_votos v join public.perfis p on p.id = v.perfil_id and p.aprovado where v.mes = p_mes and v.fase = f and v.jogo = j;
+      select coalesce(sum(case when public.copa_lado(r, k.key::int, (x.n - 1)::int, 0) = a then (x.v->>'a')::int when public.copa_lado(r, k.key::int, (x.n - 1)::int, 1) = a then (x.v->>'b')::int end), 0),
+        coalesce(sum(case when public.copa_lado(r, k.key::int, (x.n - 1)::int, 0) = b then (x.v->>'a')::int when public.copa_lado(r, k.key::int, (x.n - 1)::int, 1) = b then (x.v->>'b')::int end), 0)
+        into sa, sb from jsonb_each(r) k(key, value), jsonb_array_elements(k.value) with ordinality x(v, n);
+      l := l || jsonb_build_object('v', case when na <> nb then case when na > nb then a else b end when sa <> sb then case when sa > sb then a else b end
+        when md5(p_mes::text || f || '-' || a) < md5(p_mes::text || f || '-' || b) then a else b end, 'a', na, 'b', nb);
+    end loop;
+    r := r || jsonb_build_object(f::text, l);
+  end loop;
+  if r <> c.resultados then update public.copas set resultados = r where mes = p_mes; end if;
+end $$;
+-- A parcial de um duelo só aparece para quem já votou nele
+create or replace function public.copa_vista(p_mes date) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('id', c.mes, 'inicio', c.inicio, 'titulo', c.titulo, 'grupos', c.grupos, 'resultados', c.resultados,
+    'chave', coalesce((select to_jsonb(string_to_array(nullif(k.escolhas, ''), null)::int[]) from public.copa_chaves k where k.mes = c.mes and k.perfil_id = auth.uid()), '[]'::jsonb),
+    'placar', coalesce((select jsonb_agg(jsonb_build_object('f', f.f, 'j', x.jogo, 'meu', x.meu, 'a', x.a, 'b', x.b)) from (
+      select m.jogo, m.lado as meu,
+        (select count(*) from public.copa_votos v join public.perfis p on p.id = v.perfil_id and p.aprovado where v.mes = c.mes and v.fase = f.f and v.jogo = m.jogo and v.lado = 0) as a,
+        (select count(*) from public.copa_votos v join public.perfis p on p.id = v.perfil_id and p.aprovado where v.mes = c.mes and v.fase = f.f and v.jogo = m.jogo and v.lado = 1) as b
+      from public.copa_votos m where m.mes = c.mes and m.fase = f.f and m.perfil_id = auth.uid()) x), '[]'::jsonb))
+  from public.copas c, lateral (select public.copa_fase(c.inicio) as f) f where c.mes = p_mes $$;
+create or replace function public.copa_dados() returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare m date := date_trunc('month', public.hoje())::date; px date; k date;
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
+  if public.copa_inicio(m) > public.hoje() then m := (m - interval '1 month')::date; end if; px := (m + interval '1 month')::date;
+  if public.copa_fase(public.copa_inicio(m)) = 1 then perform public.copa_criar(m); end if; perform public.copa_criar(px);
+  for k in select mes from public.copas where not resultados ? '5' and public.copa_fase(inicio) > 1 order by mes loop perform public.copa_apurar(k); end loop;
+  return jsonb_build_object('atual', public.copa_vista(m), 'proxima', public.copa_vista(px),
+    'passadas', coalesce((select jsonb_agg(jsonb_build_object('id', x.mes, 'titulo', x.titulo, 'campea', x.grupos->(x.v / 4)->'marcas'->>(x.v % 4)) order by x.mes desc)
+      from (select mes, titulo, grupos, (resultados->'5'->0->>'v')::int as v from public.copas where resultados ? '5' order by mes desc limit 12) x), '[]'::jsonb));
+end $$;
+create or replace function public.copa_votar(p_mes date, p_fase integer, p_jogo integer, p_lado integer) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
+  if not exists (select 1 from public.copas where mes = p_mes and public.copa_fase(inicio) = p_fase and p_fase between 1 and 5) then raise exception 'Esta fase não está aberta.'; end if;
+  if p_jogo not between 0 and (16 / (2 ^ (p_fase - 1))::int - 1) or p_lado is null or p_lado not in (0, 1) then raise exception 'Este duelo não existe.'; end if;
+  insert into public.copa_votos values (p_mes, p_fase, p_jogo, auth.uid(), p_lado) on conflict (mes, fase, jogo, perfil_id) do update set lado = excluded.lado;
+end $$;
+create or replace function public.copa_chave(p_mes date, p_chave text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
+  insert into public.copa_chaves values (p_mes, auth.uid(), p_chave) on conflict (mes, perfil_id) do update set escolhas = excluded.escolhas;
+end $$;
+create or replace function public.copa_editar(p_mes date, p_titulo text, p_dados jsonb) returns void
+language plpgsql security definer set search_path = '' as $$
+declare g jsonb;
+begin
+  if not public.eu_admin() then raise exception 'Só a administração edita a copa.'; end if;
+  if not exists (select 1 from public.copas where mes = p_mes and public.copa_fase(inicio) = 0) then raise exception 'Esta copa já começou.'; end if;
+  select jsonb_agg(jsonb_build_object('nome', left(trim(x->>'nome'), 30), 'marcas', (select jsonb_agg(left(trim(y), 30)) from jsonb_array_elements_text(x->'marcas') y))) into g from jsonb_array_elements(p_dados->'grupos') x;
+  if g is null or jsonb_array_length(g) <> 8 or exists (select 1 from jsonb_array_elements(g) x where coalesce(x->>'nome', '') = '' or jsonb_array_length(x->'marcas') <> 4)
+    or (select count(distinct lower(y)) from jsonb_array_elements(g) x, jsonb_array_elements_text(x->'marcas') y where y <> '') <> 32 then raise exception 'São 8 categorias com 4 marcas em cada, sem repetir.'; end if;
+  update public.copas set titulo = left(trim(p_titulo), 50), grupos = g where mes = p_mes; delete from public.copa_chaves where mes = p_mes;
+end $$;
+revoke execute on function public.copa_banco(), public.copa_fase(date), public.copa_inicio(date), public.copa_lado(jsonb, integer, integer, integer), public.copa_criar(date), public.copa_apurar(date), public.copa_vista(date), public.copa_dados(), public.copa_votar(date, integer, integer, integer), public.copa_chave(date, text), public.copa_editar(date, text, jsonb) from public, anon, authenticated;
+grant execute on function public.copa_dados(), public.copa_votar(date, integer, integer, integer), public.copa_chave(date, text), public.copa_editar(date, text, jsonb) to authenticated;
+
+-- Vitrine para quem não tem conta: só o modelo e as fotos. Sem dono, apelido, valores, estado nem autenticidade.
+-- Réplicas não aparecem, nem fotos do fundo da caixa, que podem mostrar o número de série.
+create or replace function public.vitrine() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('modelo_id', x.modelo_id, 'modelo', x.modelo, 'fotos', x.fotos) order by md5(x.modelo_id)), '[]'::jsonb) from (
+    select p.modelo_id,
+      (select jsonb_build_object('marca', m.marca, 'nome', m.nome, 'referencia', m.referencia, 'estilo', m.estilo, 'movimento', m.movimento, 'diametro', m.diametro, 'altura', m.altura, 'espessura', m.espessura, 'lug', m.lug, 'lugalug', m.lugalug, 'render', m.render) from public.modelos m where m.id::text = p.modelo_id) as modelo,
+      coalesce(jsonb_agg(f.v->>'caminho') filter (where f.v->>'caminho' like 'pecas/%' and coalesce(f.v->>'angulo', '') <> 'fundo'), '[]'::jsonb) as fotos
+    from public.pecas p join public.perfis d on d.id = p.dono and d.aprovado left join lateral jsonb_array_elements(p.fotos) f(v) on true
+    where p.situacao = 'colecao' and p.visivel and p.publica and p.autenticidade <> 'Réplica'
+    group by p.modelo_id) x $$;
+create or replace function public.foto_publica(n text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select n like 'pecas/%' and exists (select 1 from public.pecas p join public.perfis d on d.id = p.dono and d.aprovado, jsonb_array_elements(p.fotos) f(v)
+    where p.id::text = split_part(n, '/', 2) and f.v->>'caminho' = n and coalesce(f.v->>'angulo', '') <> 'fundo' and p.situacao = 'colecao' and p.visivel and p.publica and p.autenticidade <> 'Réplica') $$;
+
+-- Pedidos de entrada: dados de contato, decisão, indicação por membro e votação.
+-- Só a administração lê telefone e endereço. Tudo passa pelas funções abaixo.
+create table if not exists public.pedidos (
+  perfil_id uuid primary key references public.perfis(id) on delete cascade,
+  nome text not null check (char_length(nome) between 3 and 80),
+  telefone text not null default '' check (char_length(telefone) <= 20),
+  cep text not null default '' check (char_length(cep) <= 9),
+  rua text not null default '' check (char_length(rua) <= 120),
+  bairro text not null default '' check (char_length(bairro) <= 80),
+  cidade text not null check (char_length(cidade) between 2 and 80),
+  uf text not null check (uf ~ '^[A-Z]{2}$'),
+  apresentacao text not null default '' check (char_length(apresentacao) <= 600),
+  situacao text not null default 'novo' check (situacao in ('novo','negado','indicou','votacao','decidir','aprovado','recusado')),
+  indicado_nome text not null default '', indicado_contato text not null default '', indicacoes smallint not null default 0,
+  padrinho uuid references public.perfis(id) on delete set null,
+  votacao_ate date,
+  criado_em timestamptz not null default now(), atualizado_em timestamptz not null default now()
+);
+create table if not exists public.pedidos_votos (
+  perfil_id uuid not null references public.pedidos(perfil_id) on delete cascade,
+  eleitor uuid not null references public.perfis(id) on delete cascade,
+  sim boolean not null, primary key (perfil_id, eleitor)
+);
+-- Fila de e-mails: um script na conta Google da administração busca e envia
+create table if not exists public.correio (
+  id bigint generated always as identity primary key,
+  para text not null, assunto text not null, corpo text not null,
+  situacao text not null default 'fila' check (situacao in ('fila','enviado','falhou')),
+  tentativas smallint not null default 0, erro text not null default '',
+  apos timestamptz not null default now(), criado_em timestamptz not null default now(), enviado_em timestamptz
+);
+create table if not exists public.ajustes (chave text primary key, valor text not null default '');
+alter table public.pedidos enable row level security;
+alter table public.pedidos_votos enable row level security;
+alter table public.correio enable row level security;
+alter table public.ajustes enable row level security;
+revoke all on public.pedidos, public.pedidos_votos, public.correio, public.ajustes from anon, authenticated;
+
+-- Os mesmos textos estão em site/js/entrada.js, para a simulação
+create or replace function public.correio_texto(tipo text, d jsonb) returns jsonb
+language sql immutable set search_path = '' as $fn$
+  select jsonb_build_object('assunto', t.a, 'corpo', t.c || E'\n\nConfraria do Tempo Tianguá\n' || (d->>'site')) from (select
+    case tipo
+      when 'novo' then 'Novo pedido de entrada: ' || (d->>'nome')
+      when 'aprovado' then 'Seu cadastro na Confraria do Tempo foi aprovado'
+      when 'negado' then 'Seu pedido de entrada na Confraria do Tempo'
+      when 'indicacao' then (d->>'nome') || ' indicou você na Confraria do Tempo'
+      when 'sem_par' then 'Indicação para conferir: ' || (d->>'nome')
+      when 'nao_confirmou' then 'Sua indicação na Confraria do Tempo'
+      when 'votacao' then 'Votação aberta: entrada de ' || (d->>'nome')
+      when 'em_votacao' then 'Seu cadastro está em votação'
+      when 'decidir' then 'Falta a sua decisão: ' || (d->>'nome')
+      when 'recusado' then 'Resultado do seu pedido na Confraria do Tempo' end as a,
+    case tipo
+      when 'novo' then (d->>'nome') || ', de ' || (d->>'cidade') || ', pediu para entrar na confraria.' || E'\n\nVeja o cadastro e responda em:\n' || (d->>'site') || '#confrades'
+      when 'aprovado' then 'Olá, ' || (d->>'nome') || '.' || E'\n\nSeu cadastro foi aprovado. Que bom ter você na confraria.\n\nEntre com o e-mail e a senha que você cadastrou:\n' || (d->>'site') || '#entrar'
+      when 'negado' then 'Olá, ' || (d->>'nome') || '.' || E'\n\nObrigado pelo interesse na Confraria do Tempo. Por enquanto, seu cadastro não foi aceito. Somos uma comunidade fechada, e para entrar é preciso ser convidado por um membro.\n\nSe você conhece alguém da confraria, indique essa pessoa. Entre com o seu e-mail e a sua senha e preencha "Indicar um membro":\n' || (d->>'site') || E'#entrar\n\nQuando ela confirmar o convite, os membros votam por 7 dias se aceitam ou não o seu cadastro. O resultado chega por e-mail.'
+      when 'indicacao' then 'Olá, ' || (d->>'membro') || '.' || E'\n\n' || (d->>'nome') || ', de ' || (d->>'cidade') || E', pediu para entrar na confraria e indicou você como quem faz o convite.\n\nConfirme ou recuse em:\n' || (d->>'site') || E'#confrades\n\nSe você confirmar, os membros votam por 7 dias.'
+      when 'sem_par' then (d->>'nome') || ' indicou "' || (d->>'indicado') || E'", e o site não encontrou um membro com esse nome.\n\nEscolha quem é, ou recuse o pedido, em:\n' || (d->>'site') || '#confrades'
+      when 'nao_confirmou' then 'Olá, ' || (d->>'nome') || '.' || E'\n\nA indicação que você fez não foi confirmada.' || case when (d->>'restam')::int > 0 then E' Se conhecer outro membro, você pode indicar de novo:\n' || (d->>'site') || '#entrar' else ' Com isso, o pedido foi encerrado. Agradecemos o interesse.' end
+      when 'votacao' then 'Olá, ' || (d->>'membro') || '.' || E'\n\n' || (d->>'nome') || ', de ' || (d->>'cidade') || ', quer entrar na confraria a convite de ' || (d->>'padrinho') || '.' || E'\n\nVote até ' || (d->>'ate') || E':\n' || (d->>'site') || '#confrades'
+      when 'em_votacao' then 'Olá, ' || (d->>'nome') || '.' || E'\n\nSeu convite foi confirmado, e os membros estão votando a sua entrada até ' || (d->>'ate') || '. O resultado chega por e-mail.'
+      when 'decidir' then 'A votação sobre ' || (d->>'nome') || ' terminou sem decisão: ' || (d->>'sim') || ' a favor e ' || (d->>'nao') || ' contra. É preciso ter pelo menos 3 votos e não haver empate.' || E'\n\nDecida em:\n' || (d->>'site') || '#confrades'
+      when 'recusado' then 'Olá, ' || (d->>'nome') || '.' || E'\n\nDesta vez, seu cadastro na Confraria do Tempo não foi aprovado. Seu telefone e seu endereço foram apagados do site.\n\nAgradecemos o interesse.' end as c) t $fn$;
+create or replace function public.avisar(p_para text, p_tipo text, p_dados jsonb) returns void
+language plpgsql security definer set search_path = '' as $$
+declare t jsonb;
+begin
+  if coalesce(p_para, '') !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then return; end if;
+  t := public.correio_texto(p_tipo, p_dados || jsonb_build_object('site', coalesce((select valor from public.ajustes where chave = 'site'), '')));
+  insert into public.correio (para, assunto, corpo) values (p_para, left(regexp_replace(t->>'assunto', '[[:cntrl:]]+', ' ', 'g'), 150), t->>'corpo');
+end $$;
+create or replace function public.avisar_admin(p_tipo text, p_dados jsonb) returns void
+language plpgsql security definer set search_path = '' as $$
+begin perform public.avisar(u.email, p_tipo, p_dados) from public.perfis p join auth.users u on u.id = p.id where p.admin and p.aprovado; end $$;
+create or replace function public.sem_acento(t text) returns text language sql immutable set search_path = '' as
+$$ select regexp_replace(translate(lower(trim(coalesce(t, ''))), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc'), '\s+', ' ', 'g') $$;
+
+-- Encerra um pedido e avisa a pessoa
+create or replace function public.pedido_encerrar(p_perfil uuid, p_situacao text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare d public.pedidos; em text := (select email from auth.users where id = p_perfil);
+begin
+  update public.pedidos set situacao = p_situacao, atualizado_em = now() where perfil_id = p_perfil returning * into d;
+  if p_situacao = 'aprovado' then update public.perfis set aprovado = true where id = p_perfil; end if;
+  if p_situacao = 'recusado' then update public.pedidos set telefone = '', cep = '', rua = '', bairro = '' where perfil_id = p_perfil; end if;
+  if d.perfil_id is not null then perform public.avisar(em, p_situacao, jsonb_build_object('nome', d.nome)); end if;
+end $$;
+-- Apura as votações que terminaram: prazo vencido ou todos já votaram
+create or replace function public.pedidos_apurar() returns void
+language plpgsql security definer set search_path = '' as $$
+declare d public.pedidos; s int; n int; m int;
+begin
+  select count(*) into m from public.perfis where aprovado;
+  for d in select * from public.pedidos where situacao = 'votacao' for update skip locked loop
+    select count(*) filter (where v.sim), count(*) filter (where not v.sim) into s, n from public.pedidos_votos v join public.perfis p on p.id = v.eleitor and p.aprovado where v.perfil_id = d.perfil_id;
+    continue when d.votacao_ate >= public.hoje() and s + n < m;
+    if s + n >= 3 and s <> n then perform public.pedido_encerrar(d.perfil_id, case when s > n then 'aprovado' else 'recusado' end);
+    else update public.pedidos set situacao = 'decidir', atualizado_em = now() where perfil_id = d.perfil_id; perform public.avisar_admin('decidir', jsonb_build_object('nome', d.nome, 'sim', s, 'nao', n)); end if;
+  end loop;
+  -- pedido negado e parado há 90 dias não guarda telefone nem endereço
+  update public.pedidos set telefone = '', cep = '', rua = '', bairro = '' where situacao = 'negado' and atualizado_em < now() - interval '90 days' and telefone || cep || rua || bairro <> '';
+end $$;
+
+create or replace function public.pedir_entrada(p_dados jsonb) returns void
+language plpgsql security definer set search_path = '' as $$
+declare eu uuid := auth.uid(); tel text := regexp_replace(coalesce(p_dados->>'telefone', ''), '\D', '', 'g'); cp text := regexp_replace(coalesce(p_dados->>'cep', ''), '\D', '', 'g'); antes text; nm text := trim(regexp_replace(coalesce(p_dados->>'nome', ''), '\s+', ' ', 'g')); ci text := trim(coalesce(p_dados->>'cidade', '')); est text := upper(trim(coalesce(p_dados->>'uf', '')));
+begin
+  if eu is null or not exists (select 1 from public.perfis where id = eu) then raise exception 'Entre na sua conta para enviar o pedido.'; end if;
+  if exists (select 1 from public.perfis where id = eu and aprovado) then return; end if;
+  select situacao into antes from public.pedidos where perfil_id = eu;
+  if antes is not null and antes <> 'novo' then raise exception 'Seu pedido já foi respondido.'; end if;
+  if char_length(nm) not between 3 and 80 or char_length(ci) not between 2 and 80 then raise exception 'Preencha o nome completo e a cidade.'; end if;
+  if est not in ('AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO') then raise exception 'Escolha o estado.'; end if;
+  if char_length(tel) not between 10 and 13 then raise exception 'Informe o telefone com DDD.'; end if;
+  if cp <> '' and char_length(cp) <> 8 then raise exception 'O CEP tem 8 números.'; end if;
+  if coalesce((p_dados->>'aceite')::boolean, false) is not true then raise exception 'Marque que você concorda com o uso dos dados.'; end if;
+  if antes is null and (select count(*) from public.pedidos where criado_em > now() - interval '1 day') >= 30 then raise exception 'Recebemos muitos pedidos hoje. Tente de novo amanhã.'; end if;
+  insert into public.pedidos (perfil_id, nome, telefone, cep, rua, bairro, cidade, uf, apresentacao)
+  values (eu, nm, tel, cp, left(trim(coalesce(p_dados->>'rua', '')), 120), left(trim(coalesce(p_dados->>'bairro', '')), 80), ci, est, left(trim(coalesce(p_dados->>'apresentacao', '')), 600))
+  on conflict (perfil_id) do update set nome = excluded.nome, telefone = excluded.telefone, cep = excluded.cep, rua = excluded.rua, bairro = excluded.bairro, cidade = excluded.cidade, uf = excluded.uf, apresentacao = excluded.apresentacao, atualizado_em = now();
+  update public.perfis set nome = nm, cidade = ci where id = eu;
+  if antes is null then perform public.avisar_admin('novo', jsonb_build_object('nome', nm, 'cidade', ci)); end if;
+end $$;
+create or replace function public.meu_pedido() returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.pedidos_apurar();
+  return (select jsonb_build_object('situacao', situacao, 'nome', nome, 'cidade', cidade, 'indicado', indicado_nome, 'restam', 3 - indicacoes, 'ate', votacao_ate, 'aprovado', (select aprovado from public.perfis where id = auth.uid())) from public.pedidos where perfil_id = auth.uid());
+end $$;
+-- A pessoa indica um membro. A resposta é igual exista ou não alguém com esse nome, para não revelar quem participa.
+create or replace function public.indicar_membro(p_nome text, p_contato text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare d public.pedidos; quem uuid[]; ct text := lower(trim(coalesce(p_contato, ''))); tl text := regexp_replace(ct, '\D', '', 'g');
+begin
+  select * into d from public.pedidos where perfil_id = auth.uid() for update;
+  if d.situacao is distinct from 'negado' then raise exception 'Não há indicação a fazer agora.'; end if;
+  if d.indicacoes >= 3 then raise exception 'Você já fez as 3 indicações possíveis.'; end if;
+  if char_length(trim(coalesce(p_nome, ''))) < 3 then raise exception 'Escreva o nome do membro.'; end if;
+  select array_agg(p.id) into quem from public.perfis p join auth.users u on u.id = p.id left join public.pedidos x on x.perfil_id = p.id
+    where p.aprovado and case when ct like '%@%' then lower(u.email) = ct when char_length(tl) >= 10 then right(x.telefone, 11) = right(tl, 11) else public.sem_acento(p.nome) = public.sem_acento(p_nome) end;
+  update public.pedidos set situacao = 'indicou', indicado_nome = left(trim(p_nome), 80), indicado_contato = left(trim(coalesce(p_contato, '')), 120), indicacoes = indicacoes + 1, padrinho = case when cardinality(quem) = 1 then quem[1] end, atualizado_em = now() where perfil_id = d.perfil_id;
+  if cardinality(quem) = 1 then perform public.avisar(u.email, 'indicacao', jsonb_build_object('nome', d.nome, 'cidade', d.cidade, 'membro', p.nome)) from public.perfis p join auth.users u on u.id = p.id where p.id = quem[1];
+  else perform public.avisar_admin('sem_par', jsonb_build_object('nome', d.nome, 'indicado', left(trim(p_nome), 80))); end if;
+end $$;
+-- Quem desistiu, ou não foi aceito, pode apagar a conta e todos os dados
+create or replace function public.apagar_pedido() returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not exists (select 1 from public.perfis where id = auth.uid() and not aprovado and not admin) then raise exception 'Fale com a administração para sair da confraria.'; end if;
+  if exists (select 1 from public.pecas where dono = auth.uid()) then raise exception 'Fale com a administração para apagar esta conta.'; end if;
+  delete from auth.users where id = auth.uid();
+end $$;
+
+create or replace function public.pedidos_lista() returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.eu_admin() then raise exception 'Só a administração vê os pedidos.'; end if; perform public.pedidos_apurar();
+  return coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'nome', coalesce(d.nome, p.nome), 'email', u.email, 'telefone', d.telefone, 'cep', d.cep, 'rua', d.rua, 'bairro', d.bairro, 'cidade', coalesce(d.cidade, p.cidade), 'uf', d.uf, 'apresentacao', d.apresentacao,
+    'situacao', coalesce(d.situacao, 'incompleto'), 'aprovado', p.aprovado, 'indicado', d.indicado_nome, 'contato', d.indicado_contato, 'padrinho', (select nome from public.perfis where id = d.padrinho), 'ate', d.votacao_ate, 'criado_em', coalesce(d.criado_em, p.criado_em),
+    'sim', (select count(*) from public.pedidos_votos v join public.perfis e on e.id = v.eleitor and e.aprovado where v.perfil_id = p.id and v.sim), 'nao', (select count(*) from public.pedidos_votos v join public.perfis e on e.id = v.eleitor and e.aprovado where v.perfil_id = p.id and not v.sim)) order by coalesce(d.criado_em, p.criado_em))
+    from public.perfis p join auth.users u on u.id = p.id left join public.pedidos d on d.perfil_id = p.id where not p.admin and (d.perfil_id is not null or not p.aprovado)), '[]'::jsonb);
+end $$;
+-- Primeira negativa abre a chance de indicar um membro; depois da indicação, a recusa é final
+create or replace function public.decidir_pedido(p_perfil uuid, p_aceitar boolean) returns void
+language plpgsql security definer set search_path = '' as $$
+declare s text;
+begin
+  if not public.eu_admin() then raise exception 'Só a administração decide os pedidos.'; end if;
+  select situacao into s from public.pedidos where perfil_id = p_perfil for update;
+  if s is null then if p_aceitar then update public.perfis set aprovado = true where id = p_perfil; return; end if; raise exception 'Esta pessoa ainda não enviou o cadastro.'; end if;
+  if s = 'aprovado' or (s = 'recusado' and not p_aceitar) or (s = 'negado' and not p_aceitar) then raise exception 'Este pedido já foi respondido.'; end if;
+  perform public.pedido_encerrar(p_perfil, case when p_aceitar then 'aprovado' when s = 'novo' then 'negado' else 'recusado' end);
+end $$;
+create or replace function public.escolher_padrinho(p_perfil uuid, p_membro uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+declare d public.pedidos;
+begin
+  if not public.eu_admin() then raise exception 'Só a administração escolhe quem confirma.'; end if;
+  if not exists (select 1 from public.perfis where id = p_membro and aprovado) then raise exception 'Escolha um membro.'; end if;
+  update public.pedidos set padrinho = p_membro, atualizado_em = now() where perfil_id = p_perfil and situacao = 'indicou' returning * into d;
+  if d.perfil_id is null then raise exception 'Este pedido não espera uma indicação.'; end if;
+  perform public.avisar(u.email, 'indicacao', jsonb_build_object('nome', d.nome, 'cidade', d.cidade, 'membro', p.nome)) from public.perfis p join auth.users u on u.id = p.id where p.id = p_membro;
+end $$;
+create or replace function public.responder_indicacao(p_perfil uuid, p_sim boolean) returns void
+language plpgsql security definer set search_path = '' as $$
+declare d public.pedidos; em text := (select email from auth.users where id = p_perfil); ate date := public.hoje() + 6; pn text;
+begin
+  select * into d from public.pedidos where perfil_id = p_perfil and situacao = 'indicou' and padrinho = auth.uid() for update;
+  if d.perfil_id is null or not public.eu_aprovado() then raise exception 'Esta indicação não está com você.'; end if;
+  if p_sim then
+    select nome into pn from public.perfis where id = auth.uid();
+    update public.pedidos set situacao = 'votacao', votacao_ate = ate, atualizado_em = now() where perfil_id = p_perfil; delete from public.pedidos_votos where perfil_id = p_perfil;
+    insert into public.pedidos_votos values (p_perfil, auth.uid(), true);
+    perform public.avisar(em, 'em_votacao', jsonb_build_object('nome', d.nome, 'ate', to_char(ate, 'DD/MM')));
+    perform public.avisar(u.email, 'votacao', jsonb_build_object('nome', d.nome, 'cidade', d.cidade, 'membro', p.nome, 'padrinho', pn, 'ate', to_char(ate, 'DD/MM'))) from public.perfis p join auth.users u on u.id = p.id where p.aprovado and p.id <> auth.uid();
+    perform public.pedidos_apurar();
+  elsif d.indicacoes >= 3 then
+    update public.pedidos set situacao = 'recusado', telefone = '', cep = '', rua = '', bairro = '', atualizado_em = now() where perfil_id = p_perfil;
+    perform public.avisar(em, 'nao_confirmou', jsonb_build_object('nome', d.nome, 'restam', 0));
+  else
+    update public.pedidos set situacao = 'negado', padrinho = null, atualizado_em = now() where perfil_id = p_perfil;
+    perform public.avisar(em, 'nao_confirmou', jsonb_build_object('nome', d.nome, 'restam', 3 - d.indicacoes));
+  end if;
+end $$;
+-- O que espera por mim: convites a confirmar e votações abertas. Sem telefone, e-mail nem endereço.
+create or replace function public.entradas() returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if; perform public.pedidos_apurar();
+  return jsonb_build_object(
+    'convites', coalesce((select jsonb_agg(jsonb_build_object('id', perfil_id, 'nome', nome, 'cidade', cidade, 'uf', uf, 'apresentacao', apresentacao) order by atualizado_em) from public.pedidos where situacao = 'indicou' and padrinho = auth.uid()), '[]'::jsonb),
+    'votos', coalesce((select jsonb_agg(jsonb_build_object('id', d.perfil_id, 'nome', d.nome, 'cidade', d.cidade, 'uf', d.uf, 'apresentacao', d.apresentacao, 'padrinho', (select nome from public.perfis where id = d.padrinho), 'ate', d.votacao_ate,
+      'meu', (select sim from public.pedidos_votos v where v.perfil_id = d.perfil_id and v.eleitor = auth.uid()), 'votaram', (select count(*) from public.pedidos_votos v where v.perfil_id = d.perfil_id)) order by d.votacao_ate) from public.pedidos d where d.situacao = 'votacao'), '[]'::jsonb),
+    'adm', case when public.eu_admin() then (select count(*) from public.pedidos where situacao in ('novo', 'decidir') or (situacao = 'indicou' and padrinho is null)) else 0 end);
+end $$;
+create or replace function public.votar_pedido(p_perfil uuid, p_sim boolean) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if; if p_sim is null then raise exception 'Escolha a favor ou contra.'; end if;
+  if not exists (select 1 from public.pedidos where perfil_id = p_perfil and situacao = 'votacao' and votacao_ate >= public.hoje() for update) then raise exception 'Esta votação já terminou.'; end if;
+  insert into public.pedidos_votos values (p_perfil, auth.uid(), p_sim) on conflict (perfil_id, eleitor) do update set sim = excluded.sim; perform public.pedidos_apurar();
+end $$;
+
+-- Ligação com o e-mail: a chave só aparece para a administração, e o script a usa para buscar a fila
+create or replace function public.correio_situacao(p_site text, p_trocar boolean) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.eu_admin() then raise exception 'Só a administração configura os e-mails.'; end if;
+  if p_site is not null then if p_site !~ '^https://[^\s#]+$' then raise exception 'O endereço do site começa com https://'; end if; insert into public.ajustes values ('site', left(p_site, 200)) on conflict (chave) do update set valor = excluded.valor; end if;
+  if p_trocar or not exists (select 1 from public.ajustes where chave = 'correio') then
+    insert into public.ajustes values ('correio', replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')) on conflict (chave) do update set valor = excluded.valor; delete from public.ajustes where chave = 'correio_visto'; end if;
+  return jsonb_build_object('site', (select valor from public.ajustes where chave = 'site'), 'chave', (select valor from public.ajustes where chave = 'correio'), 'visto', (select valor from public.ajustes where chave = 'correio_visto'),
+    'fila', (select count(*) from public.correio where situacao = 'fila' and criado_em > now() - interval '7 days'), 'enviados', (select count(*) from public.correio where situacao = 'enviado'),
+    'falhas', coalesce((select jsonb_agg(jsonb_build_object('para', para, 'assunto', assunto, 'erro', erro) order by id desc) from (select * from public.correio where situacao = 'falhou' order by id desc limit 5) x), '[]'::jsonb));
+end $$;
+create or replace function public.correio_fila(p_chave text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare r jsonb;
+begin
+  if p_chave is null or not exists (select 1 from public.ajustes where chave = 'correio' and valor = p_chave) then raise exception 'Chave inválida.'; end if;
+  insert into public.ajustes values ('correio_visto', now()::text) on conflict (chave) do update set valor = excluded.valor;
+  perform public.pedidos_apurar(); delete from public.correio where criado_em < now() - interval '60 days';
+  -- reserva por 20 minutos, para nenhum e-mail sair duas vezes; o que passou de 7 dias não é mais enviado
+  with x as (update public.correio c set apos = now() + interval '20 minutes', tentativas = tentativas + 1 where c.id in (select id from public.correio where situacao = 'fila' and apos <= now() and criado_em > now() - interval '7 days' order by id limit 20 for update skip locked) returning c.*)
+  select jsonb_agg(jsonb_build_object('id', id, 'para', para, 'assunto', assunto, 'corpo', corpo) order by id) into r from x;
+  return coalesce(r, '[]'::jsonb);
+end $$;
+create or replace function public.correio_feito(p_chave text, p_id bigint, p_erro text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if p_chave is null or not exists (select 1 from public.ajustes where chave = 'correio' and valor = p_chave) then raise exception 'Chave inválida.'; end if;
+  if coalesce(p_erro, '') = '' then update public.correio set situacao = 'enviado', enviado_em = now(), erro = '' where id = p_id;
+  else update public.correio set erro = left(p_erro, 200), situacao = case when tentativas >= 5 then 'falhou' else 'fila' end, apos = now() + interval '3 hours' where id = p_id and situacao = 'fila'; end if;
+end $$;
+revoke execute on function public.correio_texto(text, jsonb), public.avisar(text, text, jsonb), public.avisar_admin(text, jsonb), public.sem_acento(text), public.pedido_encerrar(uuid, text), public.pedidos_apurar(), public.pedir_entrada(jsonb), public.meu_pedido(), public.indicar_membro(text, text), public.apagar_pedido(), public.pedidos_lista(), public.decidir_pedido(uuid, boolean), public.escolher_padrinho(uuid, uuid), public.responder_indicacao(uuid, boolean), public.entradas(), public.votar_pedido(uuid, boolean), public.correio_situacao(text, boolean), public.correio_fila(text), public.correio_feito(text, bigint, text) from public, anon, authenticated;
+grant execute on function public.pedir_entrada(jsonb), public.meu_pedido(), public.indicar_membro(text, text), public.apagar_pedido(), public.pedidos_lista(), public.decidir_pedido(uuid, boolean), public.escolher_padrinho(uuid, uuid), public.responder_indicacao(uuid, boolean), public.entradas(), public.votar_pedido(uuid, boolean), public.correio_situacao(text, boolean) to authenticated;
+grant execute on function public.correio_fila(text), public.correio_feito(text, bigint, text) to anon;
+
+-- Validação de modelos: um modelo novo fica pendente até que seus dados sejam encontrados em uma página na internet.
+-- Não tem relação com a peça ser ou não réplica. Modelos anteriores a esta regra ficam sem situação ('').
+alter table public.modelos add column if not exists validacao text not null default '' check (validacao in ('', 'pendente', 'validado')), add column if not exists fonte text not null default '' check (char_length(fonte) <= 1000), add column if not exists validado_em timestamptz;
+alter table public.modelos alter column validacao set default 'pendente';
+-- Páginas que a busca do site leu de verdade: é a prova usada na validação. Apagadas depois de 7 dias.
+create table if not exists public.buscas (
+  id bigint generated always as identity primary key,
+  perfil_id uuid not null references public.perfis(id) on delete cascade,
+  url text not null, texto text not null, criado_em timestamptz not null default now()
+);
+create index if not exists buscas_perfil on public.buscas(perfil_id, criado_em);
+create table if not exists public.buscas_dia (perfil_id uuid not null references public.perfis(id) on delete cascade, dia date not null, vezes integer not null default 1, primary key (perfil_id, dia));
+alter table public.buscas enable row level security;
+alter table public.buscas_dia enable row level security;
+revoke all on public.buscas, public.buscas_dia from anon, authenticated;
+create or replace function public.so_letras(t text) returns text language sql immutable set search_path = '' as $$ select regexp_replace(public.sem_acento(t), '[^a-z0-9]', '', 'g') $$;
+-- 20 buscas por membro ao dia e 1000 no mês no site todo, para caber na cota grátis
+create or replace function public.gastar_busca() returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare n int;
+begin
+  if not public.eu_aprovado() then raise exception 'Entre na sua conta para procurar.'; end if;
+  if (select coalesce(sum(vezes), 0) from public.buscas_dia where dia >= date_trunc('month', public.hoje())::date) >= 1000 then raise exception 'A cota grátis de buscas do mês acabou. Cole o texto da página ou cadastre à mão.'; end if;
+  insert into public.buscas_dia values (auth.uid(), public.hoje(), 1) on conflict (perfil_id, dia) do update set vezes = public.buscas_dia.vezes + 1 returning vezes into n;
+  if n > 20 then raise exception 'Você já fez as 20 buscas de hoje. Cole o texto da página ou cadastre à mão.'; end if;
+  return auth.uid();
+end $$;
+create or replace function public.registrar_buscas(p_perfil uuid, p_paginas jsonb) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  delete from public.buscas where criado_em < now() - interval '7 days'; delete from public.buscas_dia where dia < public.hoje() - 60;
+  insert into public.buscas (perfil_id, url, texto) select p_perfil, left(x->>'url', 1000), left(x->>'texto', 6000) from jsonb_array_elements(p_paginas) x where x->>'url' ~ '^https?://' limit 10;
+end $$;
+-- Mudar marca, nome ou referência desfaz a validação, salvo quando a administração corrige
+create or replace function public.revalida_modelo() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if old.validacao = 'validado' and new.validacao = 'validado' and (public.so_letras(old.marca), public.so_letras(old.nome), public.so_letras(old.referencia)) is distinct from (public.so_letras(new.marca), public.so_letras(new.nome), public.so_letras(new.referencia)) and not public.eu_admin() then new.validacao := 'pendente'; new.fonte := ''; new.validado_em := null; end if;
+  return new;
+end $$;
+drop trigger if exists ao_mudar_modelo on public.modelos;
+create trigger ao_mudar_modelo before update on public.modelos for each row execute function public.revalida_modelo();
+-- Valida com uma página que a busca leu para esta pessoa e que cita a marca e a referência (ou o nome).
+-- Só a administração pode validar sem isso.
+create or replace function public.validar_modelo(p_modelo uuid, p_fonte text, p_manual boolean) returns text
+language plpgsql security definer set search_path = '' as $$
+declare m public.modelos; ok boolean := false; mc text; rf text; pal text[];
+begin
+  select * into m from public.modelos where id = p_modelo for update;
+  if m.id is null or not public.eu_aprovado() or (m.autor <> auth.uid() and not public.eu_admin()) then raise exception 'Só quem cadastrou o modelo ou a administração pode validar.'; end if;
+  if coalesce(p_fonte, '') <> '' and p_fonte !~ '^https?://[^\s]+$' then raise exception 'O link da página não é válido.'; end if;
+  if p_manual and public.eu_admin() then ok := true;
+  else
+    mc := public.so_letras(regexp_replace(m.marca, '\(.*?\)', '', 'g')); rf := public.so_letras(m.referencia);
+    select array_agg(w) into pal from regexp_split_to_table(public.sem_acento(m.nome), '[^a-z0-9]+') w where char_length(w) >= 3;
+    select exists (select 1 from public.buscas b, lateral (select public.so_letras(b.texto || ' ' || b.url) as t) x where b.perfil_id = auth.uid() and b.url = p_fonte and b.criado_em > now() - interval '2 days'
+      and char_length(mc) >= 2 and position(mc in x.t) > 0
+      and case when char_length(rf) >= 3 then position(rf in x.t) > 0 else cardinality(pal) > 0 and (select bool_and(position(w in x.t) > 0) from unnest(pal) w) end) into ok;
+  end if;
+  if ok then update public.modelos set validacao = 'validado', fonte = left(coalesce(p_fonte, ''), 1000), validado_em = now() where id = p_modelo; return 'validado'; end if;
+  if m.validacao = '' then update public.modelos set validacao = 'pendente' where id = p_modelo; end if;
+  return case when m.validacao = 'validado' then 'validado' else 'pendente' end;
+end $$;
+revoke execute on function public.so_letras(text), public.gastar_busca(), public.registrar_buscas(uuid, jsonb), public.revalida_modelo(), public.validar_modelo(uuid, text, boolean) from public, anon, authenticated;
+grant execute on function public.gastar_busca(), public.validar_modelo(uuid, text, boolean) to authenticated;
+do $$ begin if exists (select 1 from pg_roles where rolname = 'service_role') then grant usage on schema public to service_role; grant execute on function public.registrar_buscas(uuid, jsonb) to service_role; end if; end $$;
+
+-- Mensagens do botão Contato: ficam guardadas aqui mesmo que o e-mail falhe. Só a administração lê.
+create table if not exists public.contatos (
+  id bigint generated always as identity primary key,
+  nome text not null, email text not null, assunto text not null default '', mensagem text not null,
+  criado_em timestamptz not null default now()
+);
+alter table public.contatos enable row level security;
+revoke all on public.contatos from anon, authenticated;
+grant select, delete on public.contatos to authenticated;
+drop policy if exists contatos_ler on public.contatos;
+create policy contatos_ler on public.contatos for select to authenticated using (public.eu_admin());
+drop policy if exists contatos_apagar on public.contatos;
+create policy contatos_apagar on public.contatos for delete to authenticated using (public.eu_admin());
+create or replace function public.enviar_contato(p_nome text, p_email text, p_assunto text, p_mensagem text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if char_length(trim(coalesce(p_nome, ''))) < 2 or coalesce(p_email, '') !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' or char_length(trim(coalesce(p_mensagem, ''))) < 5 then raise exception 'Preencha nome, e-mail e mensagem.'; end if;
+  if (select count(*) from public.contatos where criado_em > now() - interval '1 day') >= 40 then raise exception 'Muitas mensagens hoje. Tente de novo amanhã.'; end if;
+  insert into public.contatos (nome, email, assunto, mensagem) values (left(trim(p_nome), 100), left(trim(p_email), 160), left(coalesce(p_assunto, ''), 60), left(trim(p_mensagem), 3000));
+  insert into public.correio (para, assunto, corpo) select u.email, 'Contato pelo site: ' || left(regexp_replace(coalesce(p_assunto, ''), '[[:cntrl:]]+', ' ', 'g'), 60), left(trim(p_nome), 100) || ' <' || left(trim(p_email), 160) || '> escreveu:' || E'\n\n' || left(trim(p_mensagem), 3000) from public.perfis p join auth.users u on u.id = p.id where p.admin and p.aprovado and u.email is not null;
+end $$;
+
+-- Cotas de fotos, para caber no plano gratuito (1 GB) com cerca de 20 membros
+create or replace function public.cabe_foto(n text) returns boolean
+language plpgsql stable security definer set search_path = '' as $$
+declare eu text := auth.uid()::text; pasta text := split_part(n, '/', 2); mes timestamptz := date_trunc('month', now() at time zone 'America/Fortaleza') at time zone 'America/Fortaleza';
+begin
+  if n like 'pecas/%' then return (select count(*) from storage.objects o join public.pecas p on p.id::text = split_part(o.name, '/', 2) where o.bucket_id = 'fotos' and o.name like 'pecas/%' and p.dono = auth.uid()) < 200; end if;
+  if pasta = 'uso' then return (select count(*) from storage.objects o where o.bucket_id = 'fotos' and o.name like eu || '/uso/%' and o.created_at >= mes) < 10; end if;
+  if pasta = 'reuniao' then return (select count(*) from storage.objects o where o.bucket_id = 'fotos' and o.name like eu || '/reuniao/%' and o.created_at >= mes) < 40; end if;
+  if pasta = 'perfil' then return (select count(*) from storage.objects o where o.bucket_id = 'fotos' and o.name like eu || '/perfil/%') < 4; end if;
+  return false;
+end $$;
+create or replace function public.uso_hospedagem() returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.eu_admin() then raise exception 'Só a administração vê o uso da hospedagem.'; end if;
+  return jsonb_build_object('banco', pg_database_size(current_database()), 'fotos', (select coalesce(sum((metadata->>'size')::bigint), 0) from storage.objects where bucket_id = 'fotos'), 'arquivos', (select count(*) from storage.objects where bucket_id = 'fotos'), 'membros', (select count(*) from public.perfis where aprovado), 'pecas', (select count(*) from public.pecas));
+end $$;
+
+revoke execute on function public.hoje(), public.semana_atual(), public.pitacos_lista(), public.dar_pitaco(text, text, text), public.votar_pitaco(uuid, integer), public.apagar_pitaco(uuid), public.mudar_casa(jsonb, text, uuid), public.casa_atual(), public.vitrine(), public.foto_publica(text), public.enviar_contato(text, text, text, text), public.cabe_foto(text), public.uso_hospedagem() from public, anon, authenticated;
+grant execute on function public.hoje(), public.semana_atual(), public.pitacos_lista(), public.dar_pitaco(text, text, text), public.votar_pitaco(uuid, integer), public.apagar_pitaco(uuid), public.mudar_casa(jsonb, text, uuid), public.cabe_foto(text), public.uso_hospedagem() to authenticated;
+grant usage on schema public to anon;
+grant execute on function public.casa_atual(), public.vitrine(), public.foto_publica(text), public.enviar_contato(text, text, text, text) to anon, authenticated;
+
+-- Fotos: espaço privado, até 1 MB por imagem (o site já reduz antes de enviar).
+-- Caminhos: pecas/<peça>/<arquivo>, <pessoa>/perfil/, <pessoa>/reuniao/ e <pessoa>/uso/. O caminho das peças não revela o dono.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('fotos', 'fotos', false, 1048576, array['image/jpeg','image/webp','image/png'])
+on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+
+create or replace function public.minha_pasta(n text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select split_part(n, '/', 1) = auth.uid()::text or (n like 'pecas/%' and exists (select 1 from public.pecas p where p.id::text = split_part(n, '/', 2) and p.dono = auth.uid())) $$;
+revoke execute on function public.minha_pasta(text) from public, anon;
+grant execute on function public.minha_pasta(text) to authenticated;
+
+drop policy if exists fotos_ler on storage.objects;
+create policy fotos_ler on storage.objects for select to authenticated using (
+  bucket_id = 'fotos' and public.eu_aprovado() and (public.minha_pasta(name)
+    or (storage.foldername(name))[2] in ('perfil', 'reuniao')
+    or exists (select 1 from public.pecas p where p.id::text = (storage.foldername(storage.objects.name))[2] and p.visivel)));
+drop policy if exists fotos_ler_visitante on storage.objects;
+create policy fotos_ler_visitante on storage.objects for select to anon using (bucket_id = 'fotos' and public.foto_publica(name));
+drop policy if exists fotos_enviar on storage.objects;
+create policy fotos_enviar on storage.objects for insert to authenticated with check (
+  bucket_id = 'fotos' and public.eu_aprovado() and public.minha_pasta(name) and public.cabe_foto(name));
+drop policy if exists fotos_apagar on storage.objects;
+create policy fotos_apagar on storage.objects for delete to authenticated using (
+  bucket_id = 'fotos' and (public.minha_pasta(name) or ((storage.foldername(name))[2] = 'reuniao' and public.eu_admin())));
