@@ -47,6 +47,7 @@
     };
     D.modelos = () => todos('modelos'); D.pecas = async () => (await todos('pecas')).map(p => ({ ...p, dono: 'eu' }));
     D.salvarModelo = async m => { m = { ...m, id: m.id || uid(), autor: 'eu', validacao: m.validacao ?? (m.criado_em ? '' : 'pendente'), criado_em: m.criado_em || new Date().toISOString() }; await por('modelos', m); return m; };
+    D.modelo3d = async (id, render) => { const m = { ...(await todos('modelos')).find(x => x.id === id), render }; await por('modelos', m); return m; };
     D.validarModelo = async (id, fonte) => { const m = (await todos('modelos')).find(x => x.id === id); if (!m) throw new Error('Este modelo não está mais no acervo.'); await por('modelos', { ...m, validacao: 'validado', fonte: fonte || '', validado_em: new Date().toISOString() }); return 'validado'; };
     D.excluirModelo = async id => { if ((await todos('pecas')).some(p => p.modelo_id === id)) throw new Error('Este modelo está na sua coleção. Retire a peça antes de apagar.'); await tira('modelos', id); };
     D.salvarPeca = async p => { p = { ...p, id: p.id || uid(), dono: 'eu', criado_em: p.criado_em || new Date().toISOString() }; delete p.exemplo; await por('pecas', p); return p; };
@@ -137,6 +138,9 @@
     /* busca de relógios: a função "procurar" roda no Supabase */
     D.procurar = async v => { const { data, error } = await sb.functions.invoke('procurar', { body: v }); if (error) { let j = null; try { j = await error.context.json(); } catch (e) { } if (j?.erro) throw new Error(j.erro); throw new Error(error.context?.status === 404 ? 'A busca na internet ainda não foi ligada neste site. Cole o texto da página ou preencha à mão.' : 'A busca na internet não respondeu. Tente de novo, ou cole o texto da página.'); } return (data?.paginas || []).map(p => ({ url: String(p.url || ''), titulo: String(p.titulo || ''), texto: String(p.texto || '') })); };
     D.validarModelo = async (id, fonte, manual) => ver(await sb.rpc('validar_modelo', { p_modelo: id, p_fonte: fonte || '', p_manual: !!manual }));
+    /* base de modelos em texto, e o 3D que nasce da primeira foto */
+    D.base = { total: async () => ver(await sb.rpc('base_total')), buscar: async (q, desde) => ver(await sb.rpc('base_buscar', { p_q: q, p_desde: desde || 0 })), usar: async id => ver(await sb.rpc('base_usar', { p_id: id })) };
+    D.modelo3d = async (id, receita) => ver(await sb.rpc('modelo_3d', { p_modelo: id, p_receita: receita }));
     /* pedido de entrada, votação e e-mails */
     D.pedirEntrada = async v => ver(await sb.rpc('pedir_entrada', { p_dados: v })); D.meuPedido = async () => ver(await sb.rpc('meu_pedido')); D.indicar = async (n, c) => ver(await sb.rpc('indicar_membro', { p_nome: n, p_contato: c || '' })); D.apagarPedido = async () => ver(await sb.rpc('apagar_pedido'));
     D.pedidos = async () => ver(await sb.rpc('pedidos_lista')) || []; D.decidirPedido = async (id, s) => ver(await sb.rpc('decidir_pedido', { p_perfil: id, p_aceitar: s })); D.apadrinhar = async (id, m) => ver(await sb.rpc('escolher_padrinho', { p_perfil: id, p_membro: m }));

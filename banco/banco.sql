@@ -1021,3 +1021,76 @@ create policy fotos_enviar on storage.objects for insert to authenticated with c
 drop policy if exists fotos_apagar on storage.objects;
 create policy fotos_apagar on storage.objects for delete to authenticated using (
   bucket_id = 'fotos' and (public.minha_pasta(name) or ((storage.foldername(name))[2] = 'reuniao' and public.eu_admin())));
+
+-- Base de modelos: só texto, para escolher ao adicionar um relógio. Só confrades aprovados consultam, pelas funções abaixo.
+create table if not exists public.base_modelos (
+  id integer primary key,
+  marca text not null, nome text not null, referencia text not null default '',
+  estilo text not null default 'Outro', movimento text not null default 'Outro', calibre text not null default '',
+  diametro numeric, espessura numeric, lug numeric, material text not null default '', resistencia integer,
+  descricao text not null default '', render jsonb not null default '{"espera":1}'::jsonb,
+  fonte smallint not null default 0,
+  chave text not null default '',  -- referências só com letras e números, cada uma precedida de espaço
+  busca text not null default ''   -- palavras sem acento, cada uma precedida de espaço
+);
+alter table public.base_modelos enable row level security;
+revoke all on public.base_modelos from anon, authenticated;
+alter table public.modelos add column if not exists base_id integer;
+create index if not exists modelos_base on public.modelos(base_id);
+do $$ begin
+  create extension if not exists pg_trgm with schema extensions;
+  create index if not exists base_busca on public.base_modelos using gin (busca extensions.gin_trgm_ops);
+  create index if not exists base_chave on public.base_modelos using gin (chave extensions.gin_trgm_ops);
+exception when others then raise notice 'Busca sem índice: %', sqlerrm; end $$;
+
+create or replace function public.base_total() returns jsonb language sql stable security definer set search_path = '' as
+$$ select case when public.eu_aprovado() then (select jsonb_build_object('modelos', count(*), 'marcas', count(distinct marca)) from public.base_modelos) end $$;
+
+-- Procura enquanto a pessoa digita: todas as palavras precisam aparecer no nome ou na referência.
+create or replace function public.base_buscar(p_q text, p_desde integer) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare rf text := public.so_letras(left(p_q, 120)); pal text[]; w text; cond text := 'true'; r jsonb; d integer := greatest(0, least(coalesce(p_desde, 0), 480));
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
+  if char_length(rf) < 2 then return jsonb_build_object('itens', '[]'::jsonb, 'mais', false); end if;
+  select array_agg(x) into pal from (select x from regexp_split_to_table(public.sem_acento(left(p_q, 120)), '[^a-z0-9]+') with ordinality t(x, n) where x <> '' and x !~ '^\d+mm$' and x not in ('relogio', 'watch', 'de', 'do', 'da', 'com', 'mm') order by n limit 8) z;
+  -- as palavras só têm letras e números, então podem entrar no texto da consulta
+  foreach w in array coalesce(pal, '{}') loop cond := cond || format(' and (busca like %L or chave like %L)', '% ' || w || '%', '%' || w || '%'); end loop;
+  if pal is null then return jsonb_build_object('itens', '[]'::jsonb, 'mais', false); end if;
+  if rf ~ '\d' then cond := format('((%s) or chave like %L)', cond, '% ' || rf || '%'); end if;
+  execute format($q$ select jsonb_agg(to_jsonb(x) - 'n' order by n) from (select id, marca, nome, referencia, estilo, movimento, calibre, diametro, espessura, material, resistencia, descricao,
+      row_number() over (order by case when chave || ' ' like %L then 0 when chave like %L then 1 else 2 end, case fonte when 1 then 0 else 1 end, char_length(nome), nome, referencia) n
+    from public.base_modelos where %s order by n limit 25 offset %s) x $q$, '% ' || rf || ' %', '% ' || rf || '%', cond, d) into r;
+  return jsonb_build_object('itens', coalesce(r - 24, '[]'::jsonb), 'mais', coalesce(jsonb_array_length(r), 0) > 24);
+end $$;
+
+-- Leva um modelo da base para o acervo (ou devolve o que já está lá). Entra sem 3D, que nasce da primeira foto.
+create or replace function public.base_usar(p_id integer) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare b public.base_modelos; m public.modelos;
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
+  select * into b from public.base_modelos where id = p_id; if b.id is null then raise exception 'Este modelo não está mais na base.'; end if;
+  perform pg_advisory_xact_lock(71003, p_id);
+  select * into m from public.modelos where base_id = p_id or (b.referencia <> '' and public.so_letras(referencia) = public.so_letras(b.referencia) and public.so_letras(marca) = public.so_letras(b.marca)) order by base_id nulls last, criado_em limit 1;
+  if m.id is null then
+    insert into public.modelos (autor, marca, nome, referencia, estilo, movimento, calibre, diametro, espessura, lug, material, resistencia, descricao, render, base_id, validacao, fonte, validado_em)
+    values (auth.uid(), b.marca, b.nome, b.referencia, b.estilo, b.movimento, b.calibre, b.diametro, b.espessura, b.lug, b.material, b.resistencia, b.descricao, b.render, b.id, 'validado', 'base', now()) returning * into m;
+  end if;
+  return to_jsonb(m);
+end $$;
+
+-- O 3D de um modelo sem 3D pode vir da foto de qualquer confrade que tenha a peça
+create or replace function public.modelo_3d(p_modelo uuid, p_receita jsonb) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare m public.modelos;
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
+  if jsonb_typeof(p_receita) is distinct from 'object' or pg_column_size(p_receita) > 4000 or p_receita ? 'espera' or not p_receita ? 'forma' then raise exception 'O 3D não pôde ser salvo. Tente com outra foto.'; end if;
+  select * into m from public.modelos where id = p_modelo for update; if m.id is null then raise exception 'Este modelo não está mais no acervo.'; end if;
+  if m.autor <> auth.uid() and not public.eu_admin() and not exists (select 1 from public.pecas where modelo_id = p_modelo::text and dono = auth.uid()) then raise exception 'Só quem tem este relógio pode gerar o 3D.'; end if;
+  if m.render ? 'espera' then update public.modelos set render = p_receita where id = p_modelo returning * into m; end if;
+  return to_jsonb(m);
+end $$;
+revoke execute on function public.base_total(), public.base_buscar(text, integer), public.base_usar(integer), public.modelo_3d(uuid, jsonb) from public, anon;
+grant execute on function public.base_total(), public.base_buscar(text, integer), public.base_usar(integer), public.modelo_3d(uuid, jsonb) to authenticated;

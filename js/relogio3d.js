@@ -282,7 +282,18 @@
   function foto(G, esc, rx, ry) { const E = E1; E.eixo.clear(); E.eixo.add(G); E.eixo.scale.setScalar(esc); E.eixo.rotation.set(rx, ry, 0); G.position.z = 8; E.R.render(E.C, E.cam); return E.R.domElement; }
   const escala = m => { const d = +m.diametro || 40; return Math.max(.86, Math.min(1.07, .5 + d / 80)); };
   function pinta(cv, fonte) { if (cv.width !== W0) { cv.width = W0; cv.height = H0; } const g = cv.getContext('2d'); g.clearRect(0, 0, W0, H0); g.drawImage(fonte, 0, 0); cv.classList.add('pronto'); }
-  function capa(cv, modelo, pose = 0) { cv._p = pose; const ch = JSON.stringify([modelo.render, modelo.lug, modelo.lugalug, modelo.espessura, modelo.altura, modelo.fiel?.chave, pose]) + escala(modelo); cv._m = modelo; cv._ch = ch; if (cache.has(ch)) return pinta(cv, cache.get(ch)); fila.push([cv, modelo, ch]); if (!rodando) { rodando = true; setTimeout(passo, 0); } }
+  /* modelo que ainda não tem 3D: um mostrador em branco, só com o texto. O 3D nasce da primeira foto. */
+  const semFoto = m => !!m?.render?.espera && !m.fiel;
+  function emBranco(m) {
+    const c = document.createElement('canvas'), g = c.getContext('2d'), x = W0 / 2, y = H0 / 2, r = 176, f = (m.render || {}).forma, q = ['retangular', 'quadrado', 'digital', 'recortado', 'tonneau'].includes(f), w = r * (f === 'retangular' ? .8 : 1), h = r * (f === 'retangular' ? 1.12 : f === 'digital' ? .92 : 1); c.width = W0; c.height = H0;
+    const borda = d => { g.beginPath(); if (q) g.roundRect(x - w + d, y - h + d, 2 * (w - d), 2 * (h - d), 34 - d * .6); else g.arc(x, y, r - d, 0, 7); }, ouro = '#c9a25c';
+    const gr = g.createRadialGradient(x, y - 60, 20, x, y, r * 1.25); gr.addColorStop(0, '#2b2620'); gr.addColorStop(1, '#14120f'); g.fillStyle = gr; borda(0); g.fill(); g.strokeStyle = ouro; g.lineWidth = 5; g.stroke(); g.lineWidth = 1.4; g.globalAlpha = .55; borda(13); g.stroke(); g.globalAlpha = 1;
+    if (!q) for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6, k = i % 3 ? 16 : 28; g.lineWidth = i % 3 ? 2 : 4; g.beginPath(); g.moveTo(x + Math.sin(a) * (r - 22), y - Math.cos(a) * (r - 22)); g.lineTo(x + Math.sin(a) * (r - 22 - k), y - Math.cos(a) * (r - 22 - k)); g.stroke(); }
+    g.textAlign = 'center'; g.fillStyle = '#ecd9ae'; const cabe = (t, tam, max, fam) => { do { g.font = `${tam}px ${fam}`; tam -= 2; } while (g.measureText(t).width > max && tam > 13); }, largo = 2 * w - (q ? 56 : 104);
+    const L = String(m.marca || '').split(' '), meio = L.join(' ').length > 13 && L.length > 1 ? Math.ceil(L.length / 2) : L.length, ls = [L.slice(0, meio).join(' '), L.slice(meio).join(' ')].filter(Boolean); let yy = y - (ls.length > 1 ? 22 : 0);
+    for (const t of ls) { cabe(t, 40, largo, 'Marcellus, Georgia, serif'); g.fillText(t, x, yy); yy += 42; } g.fillStyle = '#b9ad98'; cabe(m.referencia || '', 24, largo, '"Hanken Grotesk", sans-serif'); g.fillText(m.referencia || '', x, yy + 4); return c;
+  }
+  function capa(cv, modelo, pose = 0) { if (semFoto(modelo)) { cv._m = null; cv._ch = ''; return pinta(cv, emBranco(modelo)); } cv._p = pose; const ch = JSON.stringify([modelo.render, modelo.lug, modelo.lugalug, modelo.espessura, modelo.altura, modelo.fiel?.chave, pose]) + escala(modelo); cv._m = modelo; cv._ch = ch; if (cache.has(ch)) return pinta(cv, cache.get(ch)); fila.push([cv, modelo, ch]); if (!rodando) { rodando = true; setTimeout(passo, 0); } }
   function passo() {
     const it = fila.shift(); if (!it) { rodando = false; return; }
     const [cv, m, ch] = it; if (cv.isConnected && cv._ch === ch) { if (!est1()) { cv.closest('.placa')?.classList.add('sem3d'); } else { if (!cache.has(ch)) { const G = montar(m.render, m), c = document.createElement('canvas'); c.width = W0; c.height = H0; c.getContext('2d').drawImage(foto(G, escala(m) * (cv._p ? 1.04 : 1), ...(cv._p ? CAIXA : POSE)), 0, 0); soltar(G); cache.set(ch, c); if (cache.size > 160) cache.delete(cache.keys().next().value); } pinta(cv, cache.get(ch)); } }
@@ -317,6 +328,7 @@
 
   /* palco: relógio grande, vivo, com a hora certa, que se gira arrastando */
   function palco(caixa, modelo, op = {}) {
+    if (semFoto(modelo)) { const nada = () => { }, c = emBranco(modelo); let vivo = null; c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'Modelo ainda sem 3D'); c.className = 'branco'; caixa.replaceChildren(c); return { trocar(m) { if (vivo) vivo.trocar(m); else if (!semFoto({ ...modelo, ...m })) vivo = palco(caixa, { ...modelo, ...m }, op); }, zoom(f) { vivo?.zoom(f); }, pose(...a) { vivo?.pose(...a); }, frente() { vivo?.frente(); }, fim() { vivo ? vivo.fim() : nada(); } }; }
     const cv = document.createElement('canvas'); cv.tabIndex = 0; cv.setAttribute('role', 'img'); cv.setAttribute('aria-label', 'Relógio em 3D. Arraste ou use as setas para girar.'); caixa.replaceChildren(cv);
     let E; try { E = estudio(cv, 2048); } catch (e) { caixa.innerHTML = '<p class="aviso3d">Este navegador está sem suporte a 3D (WebGL).</p>'; return { trocar() { }, fim() { } }; }
     let G, rx = op.rx ?? .26, ry = op.ry ?? -.5, ax = rx, ay = ry, zoom = 1, on = true, vis = true, ult = -1, suj = true; const calmo = matchMedia('(prefers-reduced-motion:reduce)').matches;
@@ -329,5 +341,5 @@
     (function q() { if (!on) return; requestAnimationFrame(q); if (!vis || document.hidden) return; const d = new Date(), s = d.getSeconds(), k = calmo ? 1 : .14; const dx = ax - rx, dy = ay - ry; if (Math.abs(dx) + Math.abs(dy) > .0005) { rx += dx * k; ry += dy * k; suj = true; } if (s !== ult) { ult = s; horas(G, d.getHours(), d.getMinutes(), s); if (G.userData.casa) G.userData.casa(d); suj = true; } if (suj) { E.eixo.rotation.set(rx, ry, 0); E.R.render(E.C, E.cam); suj = false; } })();
     return { trocar, zoom(f) { zoom = Math.max(.8, Math.min(2.6, zoom * f)); med(); }, pose(x, y) { ax = x; ay = y + Math.round(ry / (2 * PI)) * 2 * PI; }, frente() { ax = 0; ay = Math.round(ry / (2 * PI)) * 2 * PI; }, fim() { on = false; ro.disconnect(); io.disconnect(); soltar(G); E.R.dispose(); E.R.forceContextLoss(); } };
   }
-  window.Relogio3D = { poses, diagrama, capa, girar, repousar, palco, PADRAO, limpar() { cache.clear(); } };
+  window.Relogio3D = { semFoto, poses, diagrama, capa, girar, repousar, palco, PADRAO, limpar() { cache.clear(); } };
 })();
