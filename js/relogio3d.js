@@ -172,7 +172,20 @@
   }
 
   /* ---------- montagem ---------- */
+  /* relógio genérico: corpo de um field comum com o mostrador que leva o nome. Fica no lugar do modelo até a primeira foto. */
+  const GENERICO = { forma: 'redondo', caixa: 'titanio', bisel: 'liso', asas: 'classica', indices: 'nenhum', ponteiros: 'espada', corPonteiros: 'branco', corLume: '#efe2bd', corSegundos: 'nenhum', mostrador: '#1a1814', pulseira: 'nylon', corPulseira: '#5d5a45', corPulseira2: '#5d5a45', pLug: .5, pLal: 1.2 };
+  function texGenerico(m) {
+    return tela(1024, 1024, g => {
+      const c = 512, R = 512, ouro = '#d2ab63', gr = g.createRadialGradient(c, c - 170, 40, c, c, R * 1.1), pt = (a, q) => [c + Math.sin(a) * R * q, c - Math.cos(a) * R * q]; gr.addColorStop(0, '#322c25'); gr.addColorStop(1, '#14120f'); g.fillStyle = gr; g.fillRect(0, 0, 1024, 1024);
+      g.strokeStyle = ouro; g.lineWidth = 3; g.globalAlpha = .6; g.beginPath(); g.arc(c, c, R * .925, 0, 7); g.stroke(); g.globalAlpha = 1;
+      for (let i = 0; i < 60; i++) { const a = i / 30 * PI, h = i % 5 === 0, q = i % 15 === 0; g.lineWidth = q ? 15 : h ? 8 : 3; g.globalAlpha = h ? 1 : .6; g.beginPath(); g.moveTo(...pt(a, h ? .895 : .915)); g.lineTo(...pt(a, q ? .745 : h ? .805 : .885)); g.stroke(); } g.globalAlpha = 1;
+      g.textAlign = 'center'; g.textBaseline = 'middle'; const cabe = (t, tam, max, fam) => { do { g.font = `${tam}px ${fam}`; tam -= 3; } while (g.measureText(t).width > max && tam > 30); };
+      const L = String(m.marca || '').trim().split(/\s+/), meio = L.join(' ').length > 13 && L.length > 1 ? Math.ceil(L.length / 2) : L.length, ls = [L.slice(0, meio).join(' '), L.slice(meio).join(' ')].filter(Boolean); g.fillStyle = '#f0deb4'; let y = c - R * (ls.length > 1 ? .6 : .46);
+      for (const t of ls) { cabe(t, ls.length > 1 ? 88 : 104, R * (ls.length > 1 ? .86 : 1), FONTE); g.fillText(t, c, y); y += 84; } g.fillStyle = '#cbbd9f'; const ref = String(m.referencia || ''); cabe(ref, 62, R * .96, FSANS); g.fillText(ref, c, c + R * .47);
+    });
+  }
   function montar(receita, med = {}) {
+    if (receita?.espera && !med.fiel) { receita = { ...GENERICO, aberta: receita.aberta }; med = { diametro: med.diametro, generico: med }; }
     const r = { ...PADRAO, ...receita }, G = new T.Group(), K = new T.Group(); G.add(K); const add = (geo, mat, o = {}) => { const m = new T.Mesh(geo, mat); m.castShadow = o.sombra !== false; m.receiveShadow = true; if (o.p) m.position.set(...o.p); K.add(m); return m; };
     const resina = r.caixa === 'resina', mc = resina ? fosco(r.corCaixa, .5) : metal(r.caixa), me = resina ? fosco(r.corCaixa, .68) : metal(r.caixa, .16);
     const quad = ['retangular', 'quadrado', 'digital', 'recortado'].includes(r.forma), dig = r.forma === 'digital', ins = !quad && ['mergulho', 'gmt', 'taquimetro'].includes(r.bisel);
@@ -252,11 +265,11 @@
       if (pr >= 2) for (const [x, y] of subs(pr)) { const g = new T.Mesh(new T.BoxGeometry(.4, 4.4, .12), mp); g.geometry.translate(0, 1.1, 0); g.position.set(x * 15.8, y * 15.8, zD + .3); g.rotation.z = -x * 3 - y; K.add(g); }
     }
     if (r.casa) window.RelogioCTT.vestir({ K, V, zD: 3.15, metal, r });
-    K.add(pulseira(r, enc, larg)); horas(G, 10, 9, 36); return G;
+    K.add(pulseira(r, enc, larg)); horas(G, 10, 9, 36); if (med.generico) V.h = V.m = null; /* parados em 10h09, para nunca cobrir o nome */ return G;
 
     function vidro(geo, z) { const m = new T.Mesh(geo, new T.MeshPhysicalMaterial({ color: '#ffffff', transparent: true, opacity: .07, roughness: .02, metalness: 0, envMapIntensity: 1.6, depthWrite: false })); m.position.z = z; m.renderOrder = 5; K.add(m); }
     function matFoto() { const x = new T.CanvasTexture(med.fiel.imagem); x.colorSpace = T.SRGBColorSpace; x.anisotropy = 8; const m = new T.MeshPhysicalMaterial({ map: x, color: '#d2d2d2', roughness: .5, metalness: 0, clearcoat: .25, clearcoatRoughness: .2 }); return m; }
-    function matMostrador(r, w, h) { if (med.fiel) return matFoto(); if (r.casa) return window.RelogioCTT.mostrador(r); return new T.MeshStandardMaterial({ map: texMostrador(r, w, h), metalness: r.textura === 'raiado' || r.textura === 'fume' ? .35 : .05, roughness: r.textura === 'raiado' ? .36 : .5 }); }
+    function matMostrador(r, w, h) { if (med.fiel) return matFoto(); if (med.generico) return new T.MeshStandardMaterial({ map: texGenerico(med.generico), metalness: .12, roughness: .46 }); if (r.casa) return window.RelogioCTT.mostrador(r); return new T.MeshStandardMaterial({ map: texMostrador(r, w, h), metalness: r.textura === 'raiado' || r.textura === 'fume' ? .35 : .05, roughness: r.textura === 'raiado' ? .36 : .5 }); }
   }
   function horas(G, h, m, s) { const V = G.userData; if (V.h) V.h.rotation.z = -(h % 12 + m / 60) / 6 * PI; if (V.m) V.m.rotation.z = -(m + s / 60) / 30 * PI; if (V.s) V.s.rotation.z = -s / 30 * PI; if (V.g) V.g.rotation.z = -((h + 14) % 24 + m / 60) / 12 * PI; }
   function soltar(G) { G.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) { if (o.material.map) o.material.map.dispose(); if (o.material.bumpMap) o.material.bumpMap.dispose(); o.material.dispose(); } if (o.isInstancedMesh) o.dispose(); }); }
@@ -282,8 +295,9 @@
   function foto(G, esc, rx, ry) { const E = E1; E.eixo.clear(); E.eixo.add(G); E.eixo.scale.setScalar(esc); E.eixo.rotation.set(rx, ry, 0); G.position.z = 8; E.R.render(E.C, E.cam); return E.R.domElement; }
   const escala = m => { const d = +m.diametro || 40; return Math.max(.86, Math.min(1.07, .5 + d / 80)); };
   function pinta(cv, fonte) { if (cv.width !== W0) { cv.width = W0; cv.height = H0; } const g = cv.getContext('2d'); g.clearRect(0, 0, W0, H0); g.drawImage(fonte, 0, 0); cv.classList.add('pronto'); }
-  /* modelo que ainda não tem 3D: um mostrador em branco, só com o texto. O 3D nasce da primeira foto. */
+  /* modelo que ainda não tem 3D próprio: usa o relógio genérico. O dele nasce da primeira foto. */
   const semFoto = m => !!m?.render?.espera && !m.fiel;
+  /* o mesmo mostrador em 2D, só para navegador sem suporte a 3D */
   function emBranco(m) {
     const c = document.createElement('canvas'), g = c.getContext('2d'), x = W0 / 2, y = H0 / 2, r = 176, f = (m.render || {}).forma, q = ['retangular', 'quadrado', 'digital', 'recortado', 'tonneau'].includes(f), w = r * (f === 'retangular' ? .8 : 1), h = r * (f === 'retangular' ? 1.12 : f === 'digital' ? .92 : 1); c.width = W0; c.height = H0;
     const borda = d => { g.beginPath(); if (q) g.roundRect(x - w + d, y - h + d, 2 * (w - d), 2 * (h - d), 34 - d * .6); else g.arc(x, y, r - d, 0, 7); }, ouro = '#c9a25c';
@@ -293,10 +307,10 @@
     const L = String(m.marca || '').split(' '), meio = L.join(' ').length > 13 && L.length > 1 ? Math.ceil(L.length / 2) : L.length, ls = [L.slice(0, meio).join(' '), L.slice(meio).join(' ')].filter(Boolean); let yy = y - (ls.length > 1 ? 22 : 0);
     for (const t of ls) { cabe(t, 40, largo, 'Marcellus, Georgia, serif'); g.fillText(t, x, yy); yy += 42; } g.fillStyle = '#b9ad98'; cabe(m.referencia || '', 24, largo, '"Hanken Grotesk", sans-serif'); g.fillText(m.referencia || '', x, yy + 4); return c;
   }
-  function capa(cv, modelo, pose = 0) { if (semFoto(modelo)) { cv._m = null; cv._ch = ''; return pinta(cv, emBranco(modelo)); } cv._p = pose; const ch = JSON.stringify([modelo.render, modelo.lug, modelo.lugalug, modelo.espessura, modelo.altura, modelo.fiel?.chave, pose]) + escala(modelo); cv._m = modelo; cv._ch = ch; if (cache.has(ch)) return pinta(cv, cache.get(ch)); fila.push([cv, modelo, ch]); if (!rodando) { rodando = true; setTimeout(passo, 0); } }
+  function capa(cv, modelo, pose = 0) { cv._p = pose; const ch = semFoto(modelo) ? JSON.stringify(['generico', modelo.marca, modelo.referencia, pose]) + escala(modelo) : JSON.stringify([modelo.render, modelo.lug, modelo.lugalug, modelo.espessura, modelo.altura, modelo.fiel?.chave, pose]) + escala(modelo); cv._m = modelo; cv._ch = ch; if (cache.has(ch)) return pinta(cv, cache.get(ch)); fila.push([cv, modelo, ch]); if (!rodando) { rodando = true; setTimeout(passo, 0); } }
   function passo() {
     const it = fila.shift(); if (!it) { rodando = false; return; }
-    const [cv, m, ch] = it; if (cv.isConnected && cv._ch === ch) { if (!est1()) { cv.closest('.placa')?.classList.add('sem3d'); } else { if (!cache.has(ch)) { const G = montar(m.render, m), c = document.createElement('canvas'); c.width = W0; c.height = H0; c.getContext('2d').drawImage(foto(G, escala(m) * (cv._p ? 1.04 : 1), ...(cv._p ? CAIXA : POSE)), 0, 0); soltar(G); cache.set(ch, c); if (cache.size > 160) cache.delete(cache.keys().next().value); } pinta(cv, cache.get(ch)); } }
+    const [cv, m, ch] = it; if (cv.isConnected && cv._ch === ch) { if (!est1()) { if (semFoto(m)) pinta(cv, emBranco(m)); else cv.closest('.placa')?.classList.add('sem3d'); } else { if (!cache.has(ch)) { const G = montar(m.render, m), c = document.createElement('canvas'); c.width = W0; c.height = H0; c.getContext('2d').drawImage(foto(G, escala(m) * (cv._p ? 1.04 : 1), ...(cv._p ? CAIXA : POSE)), 0, 0); soltar(G); cache.set(ch, c); if (cache.size > 160) cache.delete(cache.keys().next().value); } pinta(cv, cache.get(ch)); } }
     setTimeout(passo, 4);
   }
   /* a capa gira conforme o ponteiro do mouse passa por cima */
@@ -328,9 +342,8 @@
 
   /* palco: relógio grande, vivo, com a hora certa, que se gira arrastando */
   function palco(caixa, modelo, op = {}) {
-    if (semFoto(modelo)) { const nada = () => { }, c = emBranco(modelo); let vivo = null; c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'Modelo ainda sem 3D'); c.className = 'branco'; caixa.replaceChildren(c); return { trocar(m) { if (vivo) vivo.trocar(m); else if (!semFoto({ ...modelo, ...m })) vivo = palco(caixa, { ...modelo, ...m }, op); }, zoom(f) { vivo?.zoom(f); }, pose(...a) { vivo?.pose(...a); }, frente() { vivo?.frente(); }, fim() { vivo ? vivo.fim() : nada(); } }; }
-    const cv = document.createElement('canvas'); cv.tabIndex = 0; cv.setAttribute('role', 'img'); cv.setAttribute('aria-label', 'Relógio em 3D. Arraste ou use as setas para girar.'); caixa.replaceChildren(cv);
-    let E; try { E = estudio(cv, 2048); } catch (e) { caixa.innerHTML = '<p class="aviso3d">Este navegador está sem suporte a 3D (WebGL).</p>'; return { trocar() { }, fim() { } }; }
+    const cv = document.createElement('canvas'); cv.tabIndex = 0; cv.setAttribute('role', 'img'); cv.setAttribute('aria-label', (semFoto(modelo) ? 'Relógio genérico em 3D' : 'Relógio em 3D') + '. Arraste ou use as setas para girar.'); caixa.replaceChildren(cv);
+    let E; try { E = estudio(cv, 2048); } catch (e) { if (semFoto(modelo)) { const c = emBranco(modelo); c.className = 'branco'; c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'Mostrador com o nome do modelo'); caixa.replaceChildren(c); return { trocar() { }, zoom() { }, pose() { }, frente() { }, fim() { } }; } caixa.innerHTML = '<p class="aviso3d">Este navegador está sem suporte a 3D (WebGL).</p>'; return { trocar() { }, fim() { } }; }
     let G, rx = op.rx ?? .26, ry = op.ry ?? -.5, ax = rx, ay = ry, zoom = 1, on = true, vis = true, ult = -1, suj = true; const calmo = matchMedia('(prefers-reduced-motion:reduce)').matches;
     const trocar = m => { if (G) { E.eixo.remove(G); soltar(G); } G = montar(m.render, m); G.position.z = 8; E.eixo.add(G); E.eixo.scale.setScalar((op.fixo ? 1 : escala(m)) * (op.k || 1)); suj = true; ult = -1; }; trocar(modelo);
     const med = () => { const w = caixa.clientWidth, h = caixa.clientHeight; if (!w || !h) return; E.R.setPixelRatio(Math.min(2, devicePixelRatio)); E.R.setSize(w, h, false); enquadrar(E, w, h, (op.dist || 200) / zoom); suj = true; }; const ro = new ResizeObserver(med); ro.observe(caixa); med();

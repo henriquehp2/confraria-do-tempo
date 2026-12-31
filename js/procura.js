@@ -120,7 +120,7 @@
         <details class="guiaD"${S.colar ? ' open' : ''}><summary>A loja não deixa ler? Cole o texto da página</summary><form id="prT"><label for="prX">Abra a página, selecione tudo (Ctrl+A), copie (Ctrl+C) e cole aqui<textarea id="prX" required minlength="40" rows="5"></textarea></label><button class="bt vaz">Ler texto</button><p class="vNota">O texto colado preenche os dados, mas não valida o modelo.</p><p class="erro" role="alert"></p></form></details>
         <div class="prM"><h3>Prefiro preencher à mão</h3><p>O relógio entra na sua coleção e fica marcado como "pendente de validação".</p><button type="button" class="bt vaz" id="prH">Preencher à mão</button></div></div></details>` : ''}`;
       ctx.capas(); liga(); if ($('.prO')) $('.prO').ontoggle = e => { if (e.target === $('.prO')) S.outro = e.target.open; };
-      $$('[data-ub]').forEach(x => x.onclick = () => ocupado(x, async () => { const m = ctx.entrou(await D.base.usar(+x.dataset.ub)); await ctx.guardar(m.id, S.dest, R3.semFoto(m) ? ' Envie uma foto de frente para gerar o 3D.' : ''); }));
+      $$('[data-ub]').forEach(x => x.onclick = () => ocupado(x, async () => { const m = ctx.entrou(await D.base.usar(+x.dataset.ub)); await ctx.guardar(m.id, S.dest, R3.semFoto(m) ? ' Envie uma foto de frente para trocar o 3D genérico pelo dele.' : ''); }));
       if ($('#prMais')) $('#prMais').onclick = e => ocupado(e.currentTarget, async () => { const eu = S, r = await D.base.buscar(eu.q, eu.lidos); if (S !== eu) return; const n = eu.base.length; eu.lidos += 24; eu.base = [...eu.base, ...r.itens.filter(x => !eu.base.some(y => y.id === x.id))]; eu.mais = r.mais; pintaBase(); $$('[data-ub]')[n]?.focus({ preventScroll: true }); });
     }
     async function naBase(q) {
