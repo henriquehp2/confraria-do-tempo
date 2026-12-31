@@ -1037,12 +1037,13 @@ create table if not exists public.base_modelos (
   descricao text not null default '', render jsonb not null default '{"espera":1}'::jsonb,
   fonte smallint not null default 0,
   chave text not null default '',  -- referências só com letras e números, cada uma precedida de espaço
-  busca text not null default ''   -- palavras sem acento, cada uma precedida de espaço
+  busca text not null default ''   -- palavras sem acento, cada uma precedida de espaço; vazia = item oculto
 );
 alter table public.base_modelos enable row level security;
 revoke all on public.base_modelos from anon, authenticated;
 alter table public.modelos add column if not exists base_id integer;
 create index if not exists modelos_base on public.modelos(base_id);
+create index if not exists base_marca on public.base_modelos (public.so_letras(marca), chave);
 do $$ begin
   create extension if not exists pg_trgm with schema extensions;
   create index if not exists base_busca on public.base_modelos using gin (busca extensions.gin_trgm_ops);
@@ -1050,7 +1051,7 @@ do $$ begin
 exception when others then raise notice 'Busca sem índice: %', sqlerrm; end $$;
 
 create or replace function public.base_total() returns jsonb language sql stable security definer set search_path = '' as
-$$ select case when public.eu_aprovado() then (select jsonb_build_object('modelos', count(*), 'marcas', count(distinct marca)) from public.base_modelos) end $$;
+$$ select case when public.eu_aprovado() then (select jsonb_build_object('modelos', count(*), 'marcas', count(distinct marca)) from public.base_modelos where busca <> '') end $$;
 
 -- Procura enquanto a pessoa digita: todas as palavras precisam aparecer no nome ou na referência.
 create or replace function public.base_buscar(p_q text, p_desde integer) returns jsonb
