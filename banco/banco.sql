@@ -485,129 +485,135 @@ language sql stable security definer set search_path = '' as $$
   select jsonb_build_object('config', coalesce((select config from public.casa_mudancas order by id desc limit 1), '{}'::jsonb),
     'historico', case when public.eu_aprovado() then coalesce((select jsonb_agg(jsonb_build_object('descricao', h.descricao, 'criado_em', h.criado_em) order by h.id desc) from (select * from public.casa_mudancas order by id desc limit 20) h), '[]'::jsonb) else '[]'::jsonb end) $$;
 
--- Copa de relógios: uma por mês, a partir do primeiro domingo. Cinco fases: 7, 7, 7, 4 e 3 dias.
--- O banco sorteia as marcas, confere os votos e fecha cada fase quando alguém abre a página.
-create table if not exists public.copas (
-  mes date primary key,
-  inicio date not null,
+-- Copa Watch: uma copa por semana, de segunda a domingo. Cada confrade decide os 31 duelos de uma vez e registra a votação.
+-- O voto registrado aparece para os outros. Pode ser refeito até 3 vezes, mas não depois de abrir o voto de outra pessoa.
+create table if not exists public.copa_semanas (
+  semana date primary key check (extract(isodow from semana) = 1),
   titulo text not null check (char_length(titulo) between 1 and 50),
   grupos jsonb not null check (pg_column_size(grupos) < 6000),
-  resultados jsonb not null default '{}'::jsonb,
   criado_em timestamptz not null default now()
 );
-create table if not exists public.copa_votos (
-  mes date not null references public.copas(mes) on delete cascade,
-  fase smallint not null check (fase between 1 and 5),
-  jogo smallint not null check (jogo between 0 and 15),
+create table if not exists public.copa_cedulas (
+  semana date not null references public.copa_semanas(semana) on delete cascade,
   perfil_id uuid not null references public.perfis(id) on delete cascade,
-  lado smallint not null check (lado in (0, 1)),
-  primary key (mes, fase, jogo, perfil_id)
+  escolhas text check (escolhas ~ '^[01]{31}$'),           -- voto registrado; nulo enquanto não registrar
+  rascunho text not null default '' check (rascunho ~ '^[01]{0,31}$'),
+  registrada_em timestamptz,
+  refeitas smallint not null default 0 check (refeitas between 0 and 3),
+  viu_em timestamptz,                                      -- quando abriu o voto de outra pessoa pela primeira vez
+  primary key (semana, perfil_id)
 );
-create table if not exists public.copa_chaves (
-  mes date not null references public.copas(mes) on delete cascade,
-  perfil_id uuid not null references public.perfis(id) on delete cascade,
-  escolhas text not null check (escolhas ~ '^[01]{0,31}$'),
-  primary key (mes, perfil_id)
-);
-alter table public.copas enable row level security;
-alter table public.copa_votos enable row level security;
-alter table public.copa_chaves enable row level security;
-revoke all on public.copas, public.copa_votos, public.copa_chaves from anon, authenticated;
+alter table public.copa_semanas enable row level security;
+alter table public.copa_cedulas enable row level security;
+revoke all on public.copa_semanas, public.copa_cedulas from anon, authenticated;
 
 -- A mesma lista de site/js/copa.js
 create or replace function public.copa_banco() returns jsonb language sql immutable set search_path = '' as $$ select '[{"nome": "Brasileiras", "marcas": ["Technos", "Seculus", "Condor", "Statera", "Roue", "Terranova", "Saint Germain"]}, {"nome": "Japonesas", "marcas": ["Seiko", "Citizen", "Orient", "Casio", "Grand Seiko", "Orient Star", "Credor"]}, {"nome": "Aventura", "marcas": ["G-Shock", "Garmin", "Suunto", "Luminox", "Victorinox", "Timex", "Marathon"]}, {"nome": "Suíças acessíveis", "marcas": ["Tissot", "Swatch", "Certina", "Mido", "Hamilton", "Glycine", "Rado"]}, {"nome": "Mergulho", "marcas": ["Doxa", "Squale", "Zodiac", "Aquastar", "Panerai", "Vostok"]}, {"nome": "Microbrands", "marcas": ["Baltic", "Lorier", "Halios", "Farer", "Studio Underd0g", "Venezianico", "Traska"]}, {"nome": "Chinesas", "marcas": ["San Martin", "Sea-Gull", "Pagani Design", "Addiesdive", "Berny", "Cadisen", "Steeldive"]}, {"nome": "Suíças de prestígio", "marcas": ["Rolex", "Omega", "Breitling", "IWC", "TAG Heuer", "Zenith", "Tudor", "Longines"]}, {"nome": "Alta relojoaria", "marcas": ["Patek Philippe", "Audemars Piguet", "Vacheron Constantin", "Breguet", "Blancpain", "Jaeger-LeCoultre", "Girard-Perregaux"]}, {"nome": "Independentes", "marcas": ["F.P. Journe", "Greubel Forsey", "MB&F", "H. Moser & Cie.", "De Bethune", "Urwerk", "Voutilainen"]}, {"nome": "Alemãs", "marcas": ["Nomos", "Sinn", "Junghans", "Laco", "Stowa", "Glashütte Original", "A. Lange & Söhne"]}, {"nome": "Joalheria e moda", "marcas": ["Cartier", "Bulgari", "Chopard", "Piaget", "Hermès", "Chanel"]}]'::jsonb $$;
-create or replace function public.copa_fase(p_inicio date) returns integer
-language sql stable set search_path = '' as $$
-  select case when d < 0 then 0 when d < 7 then 1 when d < 14 then 2 when d < 21 then 3 when d < 25 then 4 when d < 28 then 5 else 6 end from (select public.hoje() - p_inicio as d) x $$;
-create or replace function public.copa_inicio(p_mes date) returns date
-language sql immutable set search_path = '' as $$ select p_mes + ((7 - extract(dow from p_mes)::int) % 7) $$;
-create or replace function public.copa_lado(r jsonb, f integer, j integer, s integer) returns integer
-language sql immutable set search_path = '' as $$ select case when f = 1 then 2 * j + s else (r->((f - 1)::text)->(2 * j + s)->>'v')::int end $$;
-create or replace function public.copa_criar(p_mes date) returns void
-language plpgsql security definer set search_path = '' as $$
-declare antes jsonb; g jsonb; meses text[] := array['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+create or replace function public.copa_segunda(p_dia date) returns date
+language sql immutable set search_path = '' as $$ select p_dia - (extract(isodow from p_dia)::int - 1) $$;
+-- Quem vence a chave descrita pelas 31 escolhas (de 0 a 31)
+create or replace function public.copa_campea(p_escolhas text) returns integer
+language plpgsql immutable set search_path = '' as $$
+declare v int[]; n int[]; i int := 0; j int; k int;
 begin
-  if exists (select 1 from public.copas where mes = p_mes) then return; end if;
-  select grupos into antes from public.copas where mes = (p_mes - interval '1 month')::date; antes := coalesce(antes, '[]'::jsonb);
-  -- o que ficou de fora no mês anterior entra primeiro
+  if p_escolhas is null or p_escolhas !~ '^[01]{31}$' then return null; end if;
+  select array_agg(x order by x) into v from generate_series(0, 31) x;
+  while cardinality(v) > 1 loop
+    n := '{}'; k := cardinality(v) / 2;
+    for j in 0..k - 1 loop i := i + 1; n := n || v[2 * j + 1 + substr(p_escolhas, i, 1)::int]; end loop;
+    v := n;
+  end loop;
+  return v[1];
+end $$;
+create or replace function public.copa_sortear(p_semana date) returns void
+language plpgsql security definer set search_path = '' as $$
+declare antes jsonb; g jsonb;
+begin
+  if exists (select 1 from public.copa_semanas where semana = p_semana) then return; end if;
+  select grupos into antes from public.copa_semanas where semana = p_semana - 7; antes := coalesce(antes, '[]'::jsonb);
+  -- o que ficou de fora na semana anterior entra primeiro
   select jsonb_agg(jsonb_build_object('nome', c.nome, 'marcas', (
       select jsonb_agg(m.v order by random()) from (select x.v from jsonb_array_elements_text(c.marcas) x(v)
         order by exists (select 1 from jsonb_array_elements(antes) a where a->'marcas' ? x.v), random() limit 4) m)) order by random()) into g
   from (select b.v->>'nome' as nome, b.v->'marcas' as marcas from jsonb_array_elements(public.copa_banco()) b(v)
     order by exists (select 1 from jsonb_array_elements(antes) a where a->>'nome' = b.v->>'nome'), random() limit 8) c;
-  insert into public.copas (mes, inicio, titulo, grupos) values (p_mes, public.copa_inicio(p_mes), 'Copa de ' || meses[extract(month from p_mes)::int], g) on conflict do nothing;
+  insert into public.copa_semanas (semana, titulo, grupos) values (p_semana, 'Copa Watch nº ' || (select count(*) + 1 from public.copa_semanas where semana < p_semana), g) on conflict do nothing;
 end $$;
--- Fecha as fases encerradas. Empate: quem somou mais votos na copa; persistindo, sorteio fixo.
-create or replace function public.copa_apurar(p_mes date) returns void
-language plpgsql security definer set search_path = '' as $$
-declare c public.copas; r jsonb; l jsonb; f int; j int; a int; b int; na int; nb int; sa int; sb int;
-begin
-  select * into c from public.copas where mes = p_mes for update; r := c.resultados;
-  for f in 1..least(public.copa_fase(c.inicio) - 1, 5) loop
-    continue when r ? f::text; l := '[]'::jsonb;
-    for j in 0..(16 / (2 ^ (f - 1))::int - 1) loop
-      a := public.copa_lado(r, f, j, 0); b := public.copa_lado(r, f, j, 1);
-      select count(*) filter (where v.lado = 0), count(*) filter (where v.lado = 1) into na, nb from public.copa_votos v join public.perfis p on p.id = v.perfil_id and p.aprovado where v.mes = p_mes and v.fase = f and v.jogo = j;
-      select coalesce(sum(case when public.copa_lado(r, k.key::int, (x.n - 1)::int, 0) = a then (x.v->>'a')::int when public.copa_lado(r, k.key::int, (x.n - 1)::int, 1) = a then (x.v->>'b')::int end), 0),
-        coalesce(sum(case when public.copa_lado(r, k.key::int, (x.n - 1)::int, 0) = b then (x.v->>'a')::int when public.copa_lado(r, k.key::int, (x.n - 1)::int, 1) = b then (x.v->>'b')::int end), 0)
-        into sa, sb from jsonb_each(r) k(key, value), jsonb_array_elements(k.value) with ordinality x(v, n);
-      l := l || jsonb_build_object('v', case when na <> nb then case when na > nb then a else b end when sa <> sb then case when sa > sb then a else b end
-        when md5(p_mes::text || f || '-' || a) < md5(p_mes::text || f || '-' || b) then a else b end, 'a', na, 'b', nb);
-    end loop;
-    r := r || jsonb_build_object(f::text, l);
-  end loop;
-  if r <> c.resultados then update public.copas set resultados = r where mes = p_mes; end if;
-end $$;
--- A parcial de um duelo só aparece para quem já votou nele
-create or replace function public.copa_vista(p_mes date) returns jsonb
-language sql stable security definer set search_path = '' as $$
-  select jsonb_build_object('id', c.mes, 'inicio', c.inicio, 'titulo', c.titulo, 'grupos', c.grupos, 'resultados', c.resultados,
-    'chave', coalesce((select to_jsonb(string_to_array(nullif(k.escolhas, ''), null)::int[]) from public.copa_chaves k where k.mes = c.mes and k.perfil_id = auth.uid()), '[]'::jsonb),
-    'placar', coalesce((select jsonb_agg(jsonb_build_object('f', f.f, 'j', x.jogo, 'meu', x.meu, 'a', x.a, 'b', x.b)) from (
-      select m.jogo, m.lado as meu,
-        (select count(*) from public.copa_votos v join public.perfis p on p.id = v.perfil_id and p.aprovado where v.mes = c.mes and v.fase = f.f and v.jogo = m.jogo and v.lado = 0) as a,
-        (select count(*) from public.copa_votos v join public.perfis p on p.id = v.perfil_id and p.aprovado where v.mes = c.mes and v.fase = f.f and v.jogo = m.jogo and v.lado = 1) as b
-      from public.copa_votos m where m.mes = c.mes and m.fase = f.f and m.perfil_id = auth.uid()) x), '[]'::jsonb))
-  from public.copas c, lateral (select public.copa_fase(c.inicio) as f) f where c.mes = p_mes $$;
+-- Na copa aberta, dos outros só aparecem o nome e a campeã. Nas encerradas, os votos inteiros.
 create or replace function public.copa_dados() returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare m date := date_trunc('month', public.hoje())::date; px date; k date;
+declare s date := public.copa_segunda(public.hoje()); eu uuid := auth.uid();
 begin
   if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
-  if public.copa_inicio(m) > public.hoje() then m := (m - interval '1 month')::date; end if; px := (m + interval '1 month')::date;
-  if public.copa_fase(public.copa_inicio(m)) = 1 then perform public.copa_criar(m); end if; perform public.copa_criar(px);
-  for k in select mes from public.copas where not resultados ? '5' and public.copa_fase(inicio) > 1 order by mes loop perform public.copa_apurar(k); end loop;
-  return jsonb_build_object('atual', public.copa_vista(m), 'proxima', public.copa_vista(px),
-    'passadas', coalesce((select jsonb_agg(jsonb_build_object('id', x.mes, 'titulo', x.titulo, 'campea', x.grupos->(x.v / 4)->'marcas'->>(x.v % 4)) order by x.mes desc)
-      from (select mes, titulo, grupos, (resultados->'5'->0->>'v')::int as v from public.copas where resultados ? '5' order by mes desc limit 12) x), '[]'::jsonb));
+  perform public.copa_sortear(s); perform public.copa_sortear(s + 7);
+  return jsonb_build_object(
+    'atual', (select jsonb_build_object('id', c.semana, 'titulo', c.titulo, 'grupos', c.grupos,
+      'minha', coalesce((select jsonb_build_object('escolhas', k.escolhas, 'rascunho', k.rascunho, 'registrada_em', k.registrada_em, 'refeitas', k.refeitas, 'viu', k.viu_em is not null) from public.copa_cedulas k where k.semana = c.semana and k.perfil_id = eu),
+        '{"escolhas": null, "rascunho": "", "registrada_em": null, "refeitas": 0, "viu": false}'::jsonb),
+      'votos', coalesce((select jsonb_agg(jsonb_build_object('p', p.id, 'nome', p.nome, 'campea', public.copa_campea(k.escolhas)) order by k.registrada_em) from public.copa_cedulas k join public.perfis p on p.id = k.perfil_id and p.aprovado where k.semana = c.semana and k.escolhas is not null), '[]'::jsonb))
+      from public.copa_semanas c where c.semana = s),
+    'proxima', (select jsonb_build_object('id', c.semana, 'titulo', c.titulo, 'grupos', c.grupos) from public.copa_semanas c where c.semana = s + 7),
+    'passadas', coalesce((select jsonb_agg(jsonb_build_object('id', c.semana, 'titulo', c.titulo, 'grupos', c.grupos, 'votos', v.l) order by c.semana desc)
+      from (select * from public.copa_semanas where semana < s order by semana desc limit 60) c,
+        lateral (select jsonb_agg(jsonb_build_object('p', p.id, 'nome', p.nome, 'e', k.escolhas) order by k.registrada_em) as l from public.copa_cedulas k join public.perfis p on p.id = k.perfil_id and p.aprovado where k.semana = c.semana and k.escolhas is not null) v
+      where v.l is not null), '[]'::jsonb));
 end $$;
-create or replace function public.copa_votar(p_mes date, p_fase integer, p_jogo integer, p_lado integer) returns void
+-- Guarda o andamento da votação. Ninguém mais vê.
+create or replace function public.copa_rascunho(p_semana date, p_escolhas text) returns void
 language plpgsql security definer set search_path = '' as $$
+declare k public.copa_cedulas;
 begin
   if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
-  if not exists (select 1 from public.copas where mes = p_mes and public.copa_fase(inicio) = p_fase and p_fase between 1 and 5) then raise exception 'Esta fase não está aberta.'; end if;
-  if p_jogo not between 0 and (16 / (2 ^ (p_fase - 1))::int - 1) or p_lado is null or p_lado not in (0, 1) then raise exception 'Este duelo não existe.'; end if;
-  insert into public.copa_votos values (p_mes, p_fase, p_jogo, auth.uid(), p_lado) on conflict (mes, fase, jogo, perfil_id) do update set lado = excluded.lado;
+  if p_semana is distinct from public.copa_segunda(public.hoje()) then raise exception 'Esta copa já fechou.'; end if;
+  select * into k from public.copa_cedulas where semana = p_semana and perfil_id = auth.uid() for update;
+  if k.escolhas is not null and p_escolhas <> '' and (k.viu_em is not null or k.refeitas >= 3) then raise exception 'Sua votação desta semana não pode mais ser refeita.'; end if;
+  insert into public.copa_cedulas (semana, perfil_id, rascunho) values (p_semana, auth.uid(), p_escolhas) on conflict (semana, perfil_id) do update set rascunho = excluded.rascunho;
 end $$;
-create or replace function public.copa_chave(p_mes date, p_chave text) returns void
+create or replace function public.copa_registrar(p_semana date, p_escolhas text) returns void
 language plpgsql security definer set search_path = '' as $$
+declare k public.copa_cedulas;
 begin
   if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
-  insert into public.copa_chaves values (p_mes, auth.uid(), p_chave) on conflict (mes, perfil_id) do update set escolhas = excluded.escolhas;
+  if p_semana is distinct from public.copa_segunda(public.hoje()) then raise exception 'Esta copa já fechou.'; end if;
+  if p_escolhas is null or p_escolhas !~ '^[01]{31}$' then raise exception 'Decida os 31 duelos antes de registrar.'; end if;
+  insert into public.copa_cedulas (semana, perfil_id) values (p_semana, auth.uid()) on conflict do nothing;
+  select * into k from public.copa_cedulas where semana = p_semana and perfil_id = auth.uid() for update;
+  if k.escolhas is not null and k.escolhas <> p_escolhas then
+    if k.viu_em is not null then raise exception 'Você já abriu o voto de outra pessoa, então a sua votação não pode mais ser refeita.'; end if;
+    if k.refeitas >= 3 then raise exception 'Você já refez a votação 3 vezes nesta semana.'; end if;
+  end if;
+  update public.copa_cedulas set refeitas = k.refeitas + (k.escolhas is not null and k.escolhas <> p_escolhas)::int, escolhas = p_escolhas, rascunho = '', registrada_em = case when k.escolhas is null then now() else k.registrada_em end where semana = p_semana and perfil_id = auth.uid();
+end $$;
+-- Abre o voto de outra pessoa. Na copa em andamento, isso trava o refazer de quem abriu.
+create or replace function public.copa_ver(p_semana date, p_perfil uuid) returns text
+language plpgsql security definer set search_path = '' as $$
+declare e text;
+begin
+  if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
+  select k.escolhas into e from public.copa_cedulas k join public.perfis p on p.id = k.perfil_id and p.aprovado where k.semana = p_semana and k.perfil_id = p_perfil;
+  if e is null then raise exception 'Esta pessoa não registrou votação nesta copa.'; end if;
+  if p_perfil <> auth.uid() and p_semana = public.copa_segunda(public.hoje()) then
+    insert into public.copa_cedulas (semana, perfil_id, viu_em) values (p_semana, auth.uid(), now())
+      on conflict (semana, perfil_id) do update set viu_em = coalesce(copa_cedulas.viu_em, now()), rascunho = case when copa_cedulas.escolhas is null then copa_cedulas.rascunho else '' end;
+  end if;
+  return e;
 end $$;
 create or replace function public.copa_editar(p_mes date, p_titulo text, p_dados jsonb) returns void
 language plpgsql security definer set search_path = '' as $$
 declare g jsonb;
 begin
   if not public.eu_admin() then raise exception 'Só a administração edita a copa.'; end if;
-  if not exists (select 1 from public.copas where mes = p_mes and public.copa_fase(inicio) = 0) then raise exception 'Esta copa já começou.'; end if;
+  if p_mes <= public.copa_segunda(public.hoje()) or not exists (select 1 from public.copa_semanas where semana = p_mes) then raise exception 'Esta copa já começou.'; end if;
   select jsonb_agg(jsonb_build_object('nome', left(trim(x->>'nome'), 30), 'marcas', (select jsonb_agg(left(trim(y), 30)) from jsonb_array_elements_text(x->'marcas') y))) into g from jsonb_array_elements(p_dados->'grupos') x;
   if g is null or jsonb_array_length(g) <> 8 or exists (select 1 from jsonb_array_elements(g) x where coalesce(x->>'nome', '') = '' or jsonb_array_length(x->'marcas') <> 4)
     or (select count(distinct lower(y)) from jsonb_array_elements(g) x, jsonb_array_elements_text(x->'marcas') y where y <> '') <> 32 then raise exception 'São 8 categorias com 4 marcas em cada, sem repetir.'; end if;
-  update public.copas set titulo = left(trim(p_titulo), 50), grupos = g where mes = p_mes; delete from public.copa_chaves where mes = p_mes;
+  update public.copa_semanas set titulo = left(trim(p_titulo), 50), grupos = g where semana = p_mes;
 end $$;
-revoke execute on function public.copa_banco(), public.copa_fase(date), public.copa_inicio(date), public.copa_lado(jsonb, integer, integer, integer), public.copa_criar(date), public.copa_apurar(date), public.copa_vista(date), public.copa_dados(), public.copa_votar(date, integer, integer, integer), public.copa_chave(date, text), public.copa_editar(date, text, jsonb) from public, anon, authenticated;
-grant execute on function public.copa_dados(), public.copa_votar(date, integer, integer, integer), public.copa_chave(date, text), public.copa_editar(date, text, jsonb) to authenticated;
+-- Quem já usava a copa mensal: as funções antigas deixam de valer
+do $$ declare f text; begin foreach f in array array['copa_votar(date, integer, integer, integer)', 'copa_chave(date, text)', 'copa_apurar(date)', 'copa_criar(date)', 'copa_vista(date)'] loop
+  if to_regprocedure('public.' || f) is not null then execute 'revoke execute on function public.' || f || ' from public, anon, authenticated'; end if; end loop; end $$;
+revoke execute on function public.copa_banco(), public.copa_segunda(date), public.copa_campea(text), public.copa_sortear(date), public.copa_dados(), public.copa_rascunho(date, text), public.copa_registrar(date, text), public.copa_ver(date, uuid), public.copa_editar(date, text, jsonb) from public, anon, authenticated;
+grant execute on function public.copa_dados(), public.copa_rascunho(date, text), public.copa_registrar(date, text), public.copa_ver(date, uuid), public.copa_editar(date, text, jsonb) to authenticated;
 
 -- Vitrine para quem não tem conta: só o modelo e as fotos. Sem dono, apelido, valores, estado nem autenticidade.
 -- Réplicas não aparecem, nem fotos do fundo da caixa, que podem mostrar o número de série.
