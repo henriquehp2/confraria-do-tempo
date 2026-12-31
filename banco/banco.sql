@@ -52,6 +52,8 @@ create table if not exists public.pecas (
   usos text[] not null default '{}',
   criado_em timestamptz not null default now()
 );
+-- degrau na vitrine dos desejados: vazio para o que não é desejo
+alter table public.pecas add column if not exists prazo text not null default '' check (prazo in ('', 'curto', 'medio', 'longo', 'sonho'));
 create index if not exists pecas_dono on public.pecas(dono);
 create index if not exists pecas_modelo on public.pecas(modelo_id);
 
@@ -508,7 +510,7 @@ alter table public.copa_cedulas enable row level security;
 revoke all on public.copa_semanas, public.copa_cedulas from anon, authenticated;
 
 -- A mesma lista de site/js/copa.js
-create or replace function public.copa_banco() returns jsonb language sql immutable set search_path = '' as $$ select '[{"nome": "Brasileiras", "marcas": ["Technos", "Seculus", "Condor", "Statera", "Roue", "Terranova", "Saint Germain"]}, {"nome": "Japonesas", "marcas": ["Seiko", "Citizen", "Orient", "Casio", "Grand Seiko", "Orient Star", "Credor"]}, {"nome": "Aventura", "marcas": ["G-Shock", "Garmin", "Suunto", "Luminox", "Victorinox", "Timex", "Marathon"]}, {"nome": "Suíças acessíveis", "marcas": ["Tissot", "Swatch", "Certina", "Mido", "Hamilton", "Glycine", "Rado"]}, {"nome": "Mergulho", "marcas": ["Doxa", "Squale", "Zodiac", "Aquastar", "Panerai", "Vostok"]}, {"nome": "Microbrands", "marcas": ["Baltic", "Lorier", "Halios", "Farer", "Studio Underd0g", "Venezianico", "Traska"]}, {"nome": "Chinesas", "marcas": ["San Martin", "Sea-Gull", "Pagani Design", "Addiesdive", "Berny", "Cadisen", "Steeldive"]}, {"nome": "Suíças de prestígio", "marcas": ["Rolex", "Omega", "Breitling", "IWC", "TAG Heuer", "Zenith", "Tudor", "Longines"]}, {"nome": "Alta relojoaria", "marcas": ["Patek Philippe", "Audemars Piguet", "Vacheron Constantin", "Breguet", "Blancpain", "Jaeger-LeCoultre", "Girard-Perregaux"]}, {"nome": "Independentes", "marcas": ["F.P. Journe", "Greubel Forsey", "MB&F", "H. Moser & Cie.", "De Bethune", "Urwerk", "Voutilainen"]}, {"nome": "Alemãs", "marcas": ["Nomos", "Sinn", "Junghans", "Laco", "Stowa", "Glashütte Original", "A. Lange & Söhne"]}, {"nome": "Joalheria e moda", "marcas": ["Cartier", "Bulgari", "Chopard", "Piaget", "Hermès", "Chanel"]}]'::jsonb $$;
+create or replace function public.copa_banco() returns jsonb language sql immutable set search_path = '' as $$ select '[{"nivel": 1, "nome": "Brasileiras tradicionais", "evita": [], "marcas": ["Technos", "Seculus", "Condor", "Magnum", "Champion", "Mondaine", "Lince"]}, {"nivel": 1, "nome": "Japonesas clássicas", "evita": [], "marcas": ["Seiko", "Citizen", "Orient", "Casio", "G-Shock", "Orient Star"]}, {"nivel": 1, "nome": "Chinesas de entrada", "evita": [], "marcas": ["Pagani Design", "Addiesdive", "Berny", "Cadisen", "Steeldive"]}, {"nivel": 1, "nome": "Populares do mundo", "evita": [], "marcas": ["Timex", "Swatch", "Invicta", "Bulova", "Vostok", "Festina"]}, {"nivel": 2, "nome": "Suíças de entrada", "evita": [], "marcas": ["Tissot", "Certina", "Mido", "Hamilton", "Glycine", "Victorinox", "Luminox"]}, {"nivel": 2, "nome": "Microbrands acessíveis", "evita": [], "marcas": ["Baltic", "Lorier", "Traska", "Studio Underd0g", "Venezianico", "Dan Henry", "Zelos", "Roue", "Terranova"]}, {"nivel": 2, "nome": "Chinesas em ascensão", "evita": [], "marcas": ["San Martin", "Sea-Gull", "Atelier Wen", "CIGA Design", "Fiyta"]}, {"nivel": 3, "nome": "Alemãs", "evita": [], "marcas": ["Nomos", "Sinn", "Junghans", "Laco", "Stowa", "Mühle Glashütte", "Damasko"]}, {"nivel": 3, "nome": "Suíças tradicionais", "evita": [], "marcas": ["Longines", "Oris", "Rado", "Frederique Constant", "Maurice Lacroix", "Raymond Weil", "Baume & Mercier"]}, {"nivel": 3, "nome": "Microbrands de autor", "evita": [], "marcas": ["Halios", "Farer", "Christopher Ward", "Monta", "anOrdain", "Fears", "Serica", "Statera"]}, {"nivel": 3, "nome": "Mergulho e ferramenta", "evita": [], "marcas": ["Doxa", "Squale", "Zodiac", "Aquastar", "Marathon"]}, {"nivel": 4, "nome": "Luxo consagrado", "evita": ["Alta relojoaria", "Independentes"], "marcas": ["Rolex", "Omega", "Breitling", "IWC", "TAG Heuer", "Zenith", "Tudor", "Panerai", "Grand Seiko"]}, {"nivel": 4, "nome": "Joalherias", "evita": ["Alta relojoaria", "Independentes"], "marcas": ["Cartier", "Bulgari", "Chopard", "Piaget", "Hermès", "Chanel"]}, {"nivel": 4, "nome": "Grandes manufaturas", "evita": [], "marcas": ["Jaeger-LeCoultre", "Blancpain", "Girard-Perregaux", "Glashütte Original", "Ulysse Nardin", "Credor"]}, {"nivel": 4, "nome": "Alta relojoaria", "evita": ["Luxo consagrado", "Joalherias", "Independentes"], "marcas": ["Patek Philippe", "Audemars Piguet", "Vacheron Constantin", "Breguet", "A. Lange & Söhne"]}, {"nivel": 4, "nome": "Independentes", "evita": ["Luxo consagrado", "Joalherias", "Alta relojoaria"], "marcas": ["F.P. Journe", "Greubel Forsey", "MB&F", "H. Moser & Cie.", "De Bethune", "Urwerk", "Voutilainen"]}]'::jsonb $$;
 create or replace function public.copa_segunda(p_dia date) returns date
 language sql immutable set search_path = '' as $$ select p_dia - (extract(isodow from p_dia)::int - 1) $$;
 -- Quem vence a chave descrita pelas 31 escolhas (de 0 a 31)
@@ -525,34 +527,41 @@ begin
   end loop;
   return v[1];
 end $$;
+-- Duas categorias por nível (posições 1-2, 3-4, 5-6 e 7-8 da chave). O que ficou de fora na semana anterior entra primeiro.
 create or replace function public.copa_sortear(p_semana date) returns void
 language plpgsql security definer set search_path = '' as $$
-declare antes jsonb; g jsonb;
+declare antes jsonb; g jsonb := '[]'; a jsonb; b jsonb; x jsonb; n int; par jsonb[];
 begin
   if exists (select 1 from public.copa_semanas where semana = p_semana) then return; end if;
   select grupos into antes from public.copa_semanas where semana = p_semana - 7; antes := coalesce(antes, '[]'::jsonb);
-  -- o que ficou de fora na semana anterior entra primeiro
-  select jsonb_agg(jsonb_build_object('nome', c.nome, 'marcas', (
-      select jsonb_agg(m.v order by random()) from (select x.v from jsonb_array_elements_text(c.marcas) x(v)
-        order by exists (select 1 from jsonb_array_elements(antes) a where a->'marcas' ? x.v), random() limit 4) m)) order by random()) into g
-  from (select b.v->>'nome' as nome, b.v->'marcas' as marcas from jsonb_array_elements(public.copa_banco()) b(v)
-    order by exists (select 1 from jsonb_array_elements(antes) a where a->>'nome' = b.v->>'nome'), random() limit 8) c;
+  for n in 1..4 loop
+    select c.v into a from jsonb_array_elements(public.copa_banco()) c(v) where (c.v->>'nivel')::int = n
+      order by exists (select 1 from jsonb_array_elements(antes) y where y->>'nome' = c.v->>'nome'), random() limit 1;
+    select c.v into b from jsonb_array_elements(public.copa_banco()) c(v) where (c.v->>'nivel')::int = n and c.v->>'nome' <> a->>'nome' and not (a->'evita') ? (c.v->>'nome')
+      order by exists (select 1 from jsonb_array_elements(antes) y where y->>'nome' = c.v->>'nome'), random() limit 1;
+    par := case when random() < 0.5 then array[a, b] else array[b, a] end;
+    foreach x in array par loop
+      g := g || jsonb_build_array(jsonb_build_object('nome', x->>'nome', 'marcas', (select jsonb_agg(m.v order by random()) from (select t.v from jsonb_array_elements_text(x->'marcas') t(v)
+        order by exists (select 1 from jsonb_array_elements(antes) y where y->'marcas' ? t.v), random() limit 4) m)));
+    end loop;
+  end loop;
   insert into public.copa_semanas (semana, titulo, grupos) values (p_semana, 'Copa Watch nº ' || (select count(*) + 1 from public.copa_semanas where semana < p_semana), g) on conflict do nothing;
 end $$;
--- Na copa aberta, dos outros só aparecem o nome e a campeã. Nas encerradas, os votos inteiros.
+-- Na copa aberta, dos outros aparece o nome; a campeã deles, só para quem já registrou o próprio voto. Nas encerradas, os votos inteiros.
 create or replace function public.copa_dados() returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare s date := public.copa_segunda(public.hoje()); eu uuid := auth.uid();
+declare s date := public.copa_segunda(public.hoje()); eu uuid := auth.uid(); votei boolean;
 begin
   if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
   perform public.copa_sortear(s); perform public.copa_sortear(s + 7);
+  votei := exists (select 1 from public.copa_cedulas where semana = s and perfil_id = eu and escolhas is not null);
   return jsonb_build_object(
     'atual', (select jsonb_build_object('id', c.semana, 'titulo', c.titulo, 'grupos', c.grupos,
       'minha', coalesce((select jsonb_build_object('escolhas', k.escolhas, 'rascunho', k.rascunho, 'registrada_em', k.registrada_em, 'refeitas', k.refeitas, 'viu', k.viu_em is not null) from public.copa_cedulas k where k.semana = c.semana and k.perfil_id = eu),
         '{"escolhas": null, "rascunho": "", "registrada_em": null, "refeitas": 0, "viu": false}'::jsonb),
-      'votos', coalesce((select jsonb_agg(jsonb_build_object('p', p.id, 'nome', p.nome, 'campea', public.copa_campea(k.escolhas)) order by k.registrada_em) from public.copa_cedulas k join public.perfis p on p.id = k.perfil_id and p.aprovado where k.semana = c.semana and k.escolhas is not null), '[]'::jsonb))
+      'votos', coalesce((select jsonb_agg(jsonb_build_object('p', p.id, 'nome', p.nome, 'campea', case when votei then public.copa_campea(k.escolhas) end) order by k.registrada_em) from public.copa_cedulas k join public.perfis p on p.id = k.perfil_id and p.aprovado where k.semana = c.semana and k.escolhas is not null), '[]'::jsonb))
       from public.copa_semanas c where c.semana = s),
-    'proxima', (select jsonb_build_object('id', c.semana, 'titulo', c.titulo, 'grupos', c.grupos) from public.copa_semanas c where c.semana = s + 7),
+    'proxima', (select jsonb_build_object('id', c.semana, 'titulo', c.titulo, 'grupos', c.grupos) from public.copa_semanas c where c.semana = s + 7 and public.eu_admin()),
     'passadas', coalesce((select jsonb_agg(jsonb_build_object('id', c.semana, 'titulo', c.titulo, 'grupos', c.grupos, 'votos', v.l) order by c.semana desc)
       from (select * from public.copa_semanas where semana < s order by semana desc limit 60) c,
         lateral (select jsonb_agg(jsonb_build_object('p', p.id, 'nome', p.nome, 'e', k.escolhas) order by k.registrada_em) as l from public.copa_cedulas k join public.perfis p on p.id = k.perfil_id and p.aprovado where k.semana = c.semana and k.escolhas is not null) v
@@ -592,6 +601,7 @@ begin
   if not public.eu_aprovado() then raise exception 'Sua entrada ainda não foi aprovada.'; end if;
   select k.escolhas into e from public.copa_cedulas k join public.perfis p on p.id = k.perfil_id and p.aprovado where k.semana = p_semana and k.perfil_id = p_perfil;
   if e is null then raise exception 'Esta pessoa não registrou votação nesta copa.'; end if;
+  if p_perfil <> auth.uid() and p_semana = public.copa_segunda(public.hoje()) and not exists (select 1 from public.copa_cedulas where semana = p_semana and perfil_id = auth.uid() and escolhas is not null) then raise exception 'Registre a sua votação antes de ver a dos outros.'; end if;
   if p_perfil <> auth.uid() and p_semana = public.copa_segunda(public.hoje()) then
     insert into public.copa_cedulas (semana, perfil_id, viu_em) values (p_semana, auth.uid(), now())
       on conflict (semana, perfil_id) do update set viu_em = coalesce(copa_cedulas.viu_em, now()), rascunho = case when copa_cedulas.escolhas is null then copa_cedulas.rascunho else '' end;

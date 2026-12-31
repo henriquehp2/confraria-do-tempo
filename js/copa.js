@@ -1,26 +1,32 @@
 /* Copa Watch: 32 marcas, uma copa por semana, de segunda a domingo. Cada confrade decide os 31 duelos de uma vez e registra.
-   8 categorias com 4 marcas. As duas primeiras fases são dentro da categoria; depois, campeã contra campeã. */
+   8 categorias com 4 marcas, duas por nível. As duas primeiras fases são dentro da categoria; as quartas, dentro do nível. */
 (function () {
   'use strict';
-  /* Cada marca aparece em uma categoria só. A mesma lista está em copa_banco(), no banco.sql. As fichas estão em marcas.js. */
+  /* Os quatro níveis põem frente a frente marcas parecidas em preço, história e fama. Cada nível ocupa um quarto da chave:
+     níveis diferentes só se cruzam da semifinal em diante. Relógio inteligente e de corrida não entra.
+     Cada linha: nível, categoria, com quem ela não divide o quarto da chave, marcas. A mesma lista está em copa_banco(), no banco.sql. */
   const BANCO = [
-    ['Brasileiras', ['Technos', 'Seculus', 'Condor', 'Statera', 'Roue', 'Terranova', 'Saint Germain']],
-    ['Japonesas', ['Seiko', 'Citizen', 'Orient', 'Casio', 'Grand Seiko', 'Orient Star', 'Credor']],
-    ['Aventura', ['G-Shock', 'Garmin', 'Suunto', 'Luminox', 'Victorinox', 'Timex', 'Marathon']],
-    ['Suíças acessíveis', ['Tissot', 'Swatch', 'Certina', 'Mido', 'Hamilton', 'Glycine', 'Rado']],
-    ['Mergulho', ['Doxa', 'Squale', 'Zodiac', 'Aquastar', 'Panerai', 'Vostok']],
-    ['Microbrands', ['Baltic', 'Lorier', 'Halios', 'Farer', 'Studio Underd0g', 'Venezianico', 'Traska']],
-    ['Chinesas', ['San Martin', 'Sea-Gull', 'Pagani Design', 'Addiesdive', 'Berny', 'Cadisen', 'Steeldive']],
-    ['Suíças de prestígio', ['Rolex', 'Omega', 'Breitling', 'IWC', 'TAG Heuer', 'Zenith', 'Tudor', 'Longines']],
-    ['Alta relojoaria', ['Patek Philippe', 'Audemars Piguet', 'Vacheron Constantin', 'Breguet', 'Blancpain', 'Jaeger-LeCoultre', 'Girard-Perregaux']],
-    ['Independentes', ['F.P. Journe', 'Greubel Forsey', 'MB&F', 'H. Moser & Cie.', 'De Bethune', 'Urwerk', 'Voutilainen']],
-    ['Alemãs', ['Nomos', 'Sinn', 'Junghans', 'Laco', 'Stowa', 'Glashütte Original', 'A. Lange & Söhne']],
-    ['Joalheria e moda', ['Cartier', 'Bulgari', 'Chopard', 'Piaget', 'Hermès', 'Chanel']]
+    [1, 'Brasileiras tradicionais', [], ['Technos', 'Seculus', 'Condor', 'Magnum', 'Champion', 'Mondaine', 'Lince']],
+    [1, 'Japonesas clássicas', [], ['Seiko', 'Citizen', 'Orient', 'Casio', 'G-Shock', 'Orient Star']],
+    [1, 'Chinesas de entrada', [], ['Pagani Design', 'Addiesdive', 'Berny', 'Cadisen', 'Steeldive']],
+    [1, 'Populares do mundo', [], ['Timex', 'Swatch', 'Invicta', 'Bulova', 'Vostok', 'Festina']],
+    [2, 'Suíças de entrada', [], ['Tissot', 'Certina', 'Mido', 'Hamilton', 'Glycine', 'Victorinox', 'Luminox']],
+    [2, 'Microbrands acessíveis', [], ['Baltic', 'Lorier', 'Traska', 'Studio Underd0g', 'Venezianico', 'Dan Henry', 'Zelos', 'Roue', 'Terranova']],
+    [2, 'Chinesas em ascensão', [], ['San Martin', 'Sea-Gull', 'Atelier Wen', 'CIGA Design', 'Fiyta']],
+    [3, 'Alemãs', [], ['Nomos', 'Sinn', 'Junghans', 'Laco', 'Stowa', 'Mühle Glashütte', 'Damasko']],
+    [3, 'Suíças tradicionais', [], ['Longines', 'Oris', 'Rado', 'Frederique Constant', 'Maurice Lacroix', 'Raymond Weil', 'Baume & Mercier']],
+    [3, 'Microbrands de autor', [], ['Halios', 'Farer', 'Christopher Ward', 'Monta', 'anOrdain', 'Fears', 'Serica', 'Statera']],
+    [3, 'Mergulho e ferramenta', [], ['Doxa', 'Squale', 'Zodiac', 'Aquastar', 'Marathon']],
+    [4, 'Luxo consagrado', ['Alta relojoaria', 'Independentes'], ['Rolex', 'Omega', 'Breitling', 'IWC', 'TAG Heuer', 'Zenith', 'Tudor', 'Panerai', 'Grand Seiko']],
+    [4, 'Joalherias', ['Alta relojoaria', 'Independentes'], ['Cartier', 'Bulgari', 'Chopard', 'Piaget', 'Hermès', 'Chanel']],
+    [4, 'Grandes manufaturas', [], ['Jaeger-LeCoultre', 'Blancpain', 'Girard-Perregaux', 'Glashütte Original', 'Ulysse Nardin', 'Credor']],
+    [4, 'Alta relojoaria', ['Luxo consagrado', 'Joalherias', 'Independentes'], ['Patek Philippe', 'Audemars Piguet', 'Vacheron Constantin', 'Breguet', 'A. Lange & Söhne']],
+    [4, 'Independentes', ['Luxo consagrado', 'Joalherias', 'Alta relojoaria'], ['F.P. Journe', 'Greubel Forsey', 'MB&F', 'H. Moser & Cie.', 'De Bethune', 'Urwerk', 'Voutilainen']]
   ];
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const utc = s => new Date(s + 'T12:00:00Z'), iso = d => d.toISOString().slice(0, 10), mais = (s, n) => { const d = utc(s); d.setUTCDate(d.getUTCDate() + n); return iso(d); }, hoje = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Fortaleza' }).format(new Date());
   const segundaDe = s => mais(s, -((utc(s).getUTCDay() + 6) % 7)), marcas = c => c.grupos.flatMap(g => g.marcas);
-  const NOMES = ['', 'Primeira fase', 'Oitavas de final', 'Quartas de final', 'Semifinal', 'Final'], JOGOS = [0, 16, 8, 4, 2, 1], VEZES = 3;
+  const NOMES = ['', 'Primeira fase', 'Oitavas de final', 'Quartas de final', 'Semifinal', 'Final'], JOGOS = [0, 16, 8, 4, 2, 1], VEZES = 3, NIVEIS = ['Populares', 'Entusiastas', 'Intermediárias', 'Luxo'];
   /* quem ocupa o lado s (0 ou 1) do jogo j na fase f: número de 0 a 31, ou null se ainda não saiu */
   const lado = (res, f, j, s) => f === 1 ? 2 * j + s : res[f - 1]?.[2 * j + s]?.v ?? null;
   /* 31 escolhas (texto ou lista de 0 e 1) viram a chave inteira */
@@ -29,10 +35,10 @@
   /* quantos duelos cada marca venceu nesse voto */
   const forca = e => { const n = Array(32).fill(0); for (const l of Object.values(resDe(e))) for (const x of l) n[x.v]++; return n; };
   const mistura = l => { l = [...l]; for (let i = l.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; } return l; };
-  /* o que ficou de fora na semana anterior entra primeiro, para a copa mudar de verdade */
+  /* duas categorias por nível; o que ficou de fora na semana anterior entra primeiro, para a copa mudar de verdade */
   function sortear(antes) {
     const gA = new Set((antes?.grupos || []).map(g => g.nome)), mA = new Set((antes?.grupos || []).flatMap(g => g.marcas)), novo = (l, s, f) => { const x = mistura(l); return [...x.filter(v => !s.has(f(v))), ...x.filter(v => s.has(f(v)))]; };
-    return mistura(novo(BANCO, gA, b => b[0]).slice(0, 8)).map(([nome, l]) => ({ nome, marcas: mistura(novo(l, mA, v => v).slice(0, 4)) }));
+    return [1, 2, 3, 4].flatMap(n => { const l = novo(BANCO.filter(b => b[0] === n), gA, b => b[1]), a = l[0], b = l.find(x => x !== a && !a[2].includes(x[1])); return mistura([a, b]); }).map(([, nome, , l]) => ({ nome, marcas: mistura(novo(l, mA, v => v).slice(0, 4)) }));
   }
   const digest = s => { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
   /* Resultado da semana. Em cada duelo, o voto de uma pessoa vai para a marca que chegou mais longe na chave dela.
@@ -87,7 +93,10 @@
     }
     const taca = (rot, nome, tag = 'h2') => `<div class="cpW">${TACA}<div><p>${esc(rot)}</p><${tag}>${nomeM(nome)}</${tag}></div></div>`;
     /* embaixo da chave: só o nome de cada confrade e a campeã dele */
-    const votosDe = (c, l) => `<ul class="cpV">${l.map(v => `<li><a href="#copa-${c.id}_${esc(v.p)}"><b>${esc(v.nome)}${v.p === eu() ? ' (você)' : ''}</b><span>${esc(marcas(c)[v.campea ?? campeaDe(v.e)])}</span></a></li>`).join('')}</ul>`;
+    const oculto = c => c === E.atual && !c.minha.escolhas;
+    /* mosaico igual para todos: não carrega nenhuma pista, porque o banco nem envia a campeã a quem ainda não votou */
+    const MOSAICO = `<svg class="cpZ" viewBox="0 0 18 4" aria-hidden="true">${Array.from({ length: 72 }, (_, i) => { const x = i % 18, y = Math.floor(i / 18), v = ((i * 7919 + y * 104729) % 97) / 97, k = x % 6 === 5 ? .06 : (y % 3 ? .16 : .05) + v * v * (y % 3 ? .84 : .4); return `<rect x="${x}" y="${y}" width="1" height="1" fill-opacity="${k.toFixed(2)}"/>`; }).join('')}</svg>`;
+    const votosDe = (c, l) => oculto(c) ? `<ul class="cpV">${l.map(v => `<li><div><b>${esc(v.nome)}</b><span>${MOSAICO}<span class="so">campeã escondida até você votar</span></span></div></li>`).join('')}</ul>` : `<ul class="cpV">${l.map(v => `<li><a href="#copa-${c.id}_${esc(v.p)}"><b>${esc(v.nome)}${v.p === eu() ? ' (você)' : ''}</b><span>${esc(marcas(c)[v.campea ?? campeaDe(v.e)])}</span></a></li>`).join('')}</ul>`;
     const grava = (c, ja) => { clearTimeout(grv); const e = R.join(''), f = () => D.rascunhoCopa(c, e).catch(x => recado(x.message)); c.minha.rascunho = e; ja ? f() : grv = setTimeout(f, 700); };
     const restam = m => VEZES - m.refeitas, pode = m => !m.viu && restam(m) > 0, resta = m => restam(m) === 1 ? 'mais 1 vez' : `mais ${restam(m)} vezes`;
 
@@ -98,7 +107,7 @@
     function votacao(c) {
       const m = c.minha, r = resDe(R), M = marcas(c); let f = 1, j = R.length; while (f < 6 && j >= JOGOS[f]) { j -= JOGOS[f]; f++; }
       const volta = refaz ? '<button type="button" class="liga" id="cvM">Manter a votação anterior</button>' : '';
-      if (f === 6) return `<div class="cpS">${taca('A sua campeã da semana', M[r[5][0].v])}<p>Confira a sua chave abaixo. Depois de registrar, os confrades podem ver o seu voto.${refaz ? ` Esta troca gasta 1 das ${restam(m)} que você ainda tem.` : m.viu ? ' Como você já abriu o voto de alguém, não vai dar para refazer.' : ` Você pode refazer até ${VEZES} vezes, enquanto não abrir o voto de ninguém.`}</p><div class="bts"><button type="button" class="bt" id="cvG">${refaz ? 'Registrar nova votação' : 'Registrar votação'}</button><button type="button" class="bt vaz" id="cvD">Voltar um duelo</button><button type="button" class="bt vaz" id="cvZ">Recomeçar</button></div>${volta}</div>`;
+      if (f === 6) return `<div class="cpS">${taca('A sua campeã da semana', M[r[5][0].v])}<p>Confira a sua chave abaixo. Depois de registrar, os confrades podem ver o seu voto.${refaz ? ` Esta troca gasta 1 das ${restam(m)} que você ainda tem.` : ` Você pode refazer até ${VEZES} vezes, enquanto não abrir o voto de ninguém.`}</p><div class="bts"><button type="button" class="bt" id="cvG">${refaz ? 'Registrar nova votação' : 'Registrar votação'}</button><button type="button" class="bt vaz" id="cvD">Voltar um duelo</button><button type="button" class="bt vaz" id="cvZ">Recomeçar</button></div>${volta}</div>`;
       const a = M[lado(r, f, j, 0)], b = M[lado(r, f, j, 1)], g = f < 3 ? c.grupos[f === 1 ? j >> 1 : j].nome : '';
       return `<div class="cpS"><p class="cpN"><b>${g ? esc(g) : NOMES[f]}</b><span>${g ? NOMES[f] + ', duelo' : 'Duelo'} ${R.length + 1} de 31</span></p><progress max="31" value="${R.length}" aria-label="Duelos decididos"></progress><h2 id="cpQ" tabindex="-1">${esc(a)} ou ${esc(b)}?</h2><div class="cpD">${placa(a, 'data-e="0"')}<span class="cpX" aria-hidden="true">x</span>${placa(b, 'data-e="1"')}</div>${R.length ? '<button type="button" class="liga" id="cvD">Desfazer o último</button>' : ''}${volta}</div>`;
     }
@@ -107,12 +116,12 @@
     }
     function pinta() {
       const c = E.atual, m = c.minha, ok = m.escolhas && !refaz, ult = E.passadas[0], fim = mais(c.id, 6), p = E.proxima;
-      main.innerHTML = `<section class="faixa cp"><div class="cab"><div><h1>${esc(c.titulo)}</h1><p>Vote até ${dia(fim)}. São 32 marcas e 31 duelos, decididos por você do começo à final. A campeã da semana sai da soma dos votos, na segunda-feira.</p></div></div>
+      main.innerHTML = `<section class="faixa cp"><div class="cab"><div><h1>${esc(c.titulo)}</h1><p>Vote até ${dia(fim)}. São 32 marcas e 31 duelos, decididos por você do começo à final. Cada um dos quatro níveis tem marcas do mesmo porte, e eles só se cruzam na semifinal. A campeã sai da soma dos votos, na segunda-feira.</p></div></div>
         ${ok ? feita(c) : votacao(c)}<div class="cpB"><div><h2>${ok ? 'A sua chave' : 'A chave'}</h2><p>Passe o mouse ou toque no nome de uma marca para conhecê-la.</p></div>${chave(c, resDe(ok ? m.escolhas : R), 'Chave da ' + c.titulo)}</div>
-        <div class="cpB"><div><h2>Votos dos confrades</h2><p>${c.votos.length ? pode(m) ? 'Toque em um nome para ver o voto inteiro. Depois disso, a sua votação desta semana não pode mais ser refeita.' : 'Toque em um nome para ver o voto inteiro.' : 'Ninguém registrou a votação ainda. Os nomes aparecem aqui, com a campeã de cada um.'}</p></div>${c.votos.length ? votosDe(c, c.votos) : ''}</div>
+        <div class="cpB"><div><h2>Votos dos confrades</h2><p>${c.votos.length ? oculto(c) ? 'Estes confrades já votaram. A campeã de cada um aparece depois que você registrar o seu voto.' : pode(m) ? 'Toque em um nome para ver o voto inteiro. Depois disso, a sua votação desta semana não pode mais ser refeita.' : 'Toque em um nome para ver o voto inteiro.' : 'Ninguém registrou a votação ainda. Os nomes aparecem aqui, com a campeã de cada um.'}</p></div>${c.votos.length ? votosDe(c, c.votos) : ''}</div>
         <div class="cpB"><div class="cab"><div><h2>Gosto da confraria</h2><p>As votações mostram quais marcas, países e estilos cada um prefere.</p></div><div class="bts"><a class="bt vaz" href="#gosto">Ver estatísticas</a></div></div></div>
         ${E.passadas.length ? `<div class="cpB"><h2>Copas anteriores</h2><ul class="cpV">${E.passadas.map(x => `<li><a href="#copa-${x.id}"><b>${esc(x.titulo)}, ${periodo(x)}</b><span>${esc(marcas(x)[apurar(x)[5][0].v])}</span></a></li>`).join('')}</ul></div>` : ''}
-        ${admin() ? `<div class="cpB cpPx"><h2>Semana que vem</h2><p>${esc(p.titulo)}, a partir de ${dia(p.id)}: ${p.grupos.map(g => esc(g.nome)).join(', ')}.</p><div class="bts"><button type="button" class="bt vaz" id="cvE">Editar marcas</button></div></div>` : ''}</section>`;
+        ${admin() && p ? `<div class="cpB cpPx"><h2>Semana que vem</h2><p>${esc(p.titulo)}, a partir de ${dia(p.id)}: ${p.grupos.map(g => esc(g.nome)).join(', ')}.</p><div class="bts"><button type="button" class="bt vaz" id="cvE">Editar marcas</button></div></div>` : ''}</section>`;
       const foco = () => { const q = $('#cpQ'); if (q) q.focus({ preventScroll: true }); else scrollTo(0, 0); }, um = f => { const y = scrollY; f(); pinta(); scrollTo(0, y); foco(); };
       $$('[data-e]').forEach(b => b.onclick = () => um(() => { quadro.fecha(); R.push(+b.dataset.e); grava(c, R.length === 31); }));
       if ($('#cvD')) $('#cvD').onclick = () => um(() => { R.pop(); grava(c); });
@@ -131,10 +140,11 @@
       if (!v) { main.innerHTML = `<section class="faixa vazio"><h1>Voto não encontrado</h1><p>Esta pessoa não registrou votação nesta copa.</p>${volta}</section>`; return; }
       const mostra = e => { const M = marcas(c), m = at ? c.minha.escolhas : c.votos.find(x => x.p === eu())?.e, ig = m && !meu ? [...m.slice(0, 16)].filter((x, i) => x === e[i]).length : null;
         main.innerHTML = `<section class="faixa cp">${volta}${taca(meu ? 'A sua campeã' : 'A campeã de ' + v.nome, M[campeaDe(e)], 'h1')}<div class="cpB"><div><h2>${meu ? 'O seu voto' : 'O voto de ' + esc(v.nome)}</h2><p>${esc(c.titulo)}, ${periodo(c)}.${ig !== null ? ` Na primeira fase, vocês escolheram igual em ${ig} de 16 duelos.` : ''}</p></div>${chave(c, resDe(e), 'Voto de ' + v.nome)}</div><div class="bts"><a class="bt vaz" href="#gosto-${esc(quem)}">${meu ? 'Ver o meu gosto' : 'Ver o gosto de ' + esc(v.nome.split(' ')[0])}</a></div></section>`; };
+      if (!meu && oculto(c)) { main.innerHTML = `<section class="faixa cp">${volta}<div class="cpS"><h1>Vote primeiro</h1><p>O voto de ${esc(v.nome)} aparece depois que você registrar o seu.</p><div class="bts"><a class="bt" href="#copa">Votar agora</a></div></div></section>`; return; }
       if (v.e) return mostra(v.e); if (meu) return mostra(c.minha.escolhas);
       const abre = async b => { const h = location.hash; const e = await D.verVotoCopa(c, quem); c.minha.viu = true; if (c.minha.escolhas) { refaz = false; R = []; } if (location.hash === h) { mostra(e); scrollTo(0, 0); } };
       if (!pode(c.minha)) { main.innerHTML = `<section class="faixa cp">${volta}<p>Abrindo o voto…</p></section>`; abre().catch(falha); return; }
-      const m = c.minha; main.innerHTML = `<section class="faixa cp">${volta}<div class="cpS"><h1>Ver o voto de ${esc(v.nome)}?</h1><p>${m.escolhas ? `Você ainda pode refazer a sua votação ${resta(m)}. Se abrir este voto, ela fica como está até o fim da semana.${refaz ? ' A troca que você começou será descartada.' : ''}` : 'Você ainda não registrou a sua votação. Se abrir este voto, ainda poderá votar, mas não poderá refazer.'}</p><div class="bts"><button type="button" class="bt" id="cvS">Ver o voto</button><a class="bt vaz" href="#copa">Agora não</a></div></div></section>`;
+      const m = c.minha; main.innerHTML = `<section class="faixa cp">${volta}<div class="cpS"><h1>Ver o voto de ${esc(v.nome)}?</h1><p>Você ainda pode refazer a sua votação ${resta(m)}. Se abrir este voto, ela fica como está até o fim da semana.${refaz ? ' A troca que você começou será descartada.' : ''}</p><div class="bts"><button type="button" class="bt" id="cvS">Ver o voto</button><a class="bt vaz" href="#copa">Agora não</a></div></div></section>`;
       $('#cvS').onclick = b => ocupado(b.currentTarget, () => abre());
     }
     async function imagem(c, r) {
@@ -152,7 +162,7 @@
     /* ---------- edição: só a administração, e só antes de começar ---------- */
     function editar(c) {
       dlg.className = 'largo'; let g = structuredClone(c.grupos), t = c.titulo;
-      const des = () => { dlg.innerHTML = `<form><h2 id="dlgT">Editar marcas</h2><p>Troque o que quiser até ${dia(mais(c.id, -1))}. Também serve para uma copa de modelos: basta escrever os nomes dos relógios.</p><label for="ceT">Nome da copa<input id="ceT" maxlength="50" required value="${esc(t)}"></label><div class="ceG">${g.map((x, i) => `<fieldset><legend>Categoria ${i + 1}</legend><input aria-label="Nome da categoria ${i + 1}" data-c="${i}" maxlength="30" required value="${esc(x.nome)}">${x.marcas.map((m, k) => `<input aria-label="Marca ${k + 1} da categoria ${i + 1}" data-c="${i}" data-m="${k}" maxlength="30" required value="${esc(m)}">`).join('')}</fieldset>`).join('')}</div><p class="erro" role="alert"></p><div class="bts"><button class="bt">Salvar copa</button><button class="bt vaz" type="button" id="ceS">Sortear de novo</button><button class="bt vaz" type="button" data-x>Cancelar</button></div></form>`;
+      const des = () => { dlg.innerHTML = `<form><h2 id="dlgT">Editar marcas</h2><p>Só a administração vê esta tela. Troque o que quiser até ${dia(mais(c.id, -1))}. Também serve para uma copa de modelos: basta escrever os nomes dos relógios.</p><label for="ceT">Nome da copa<input id="ceT" maxlength="50" required value="${esc(t)}"></label><div class="ceG">${g.map((x, i) => `<fieldset><legend>${NIVEIS[i >> 1]}, categoria ${i % 2 + 1}</legend><input aria-label="Nome da categoria ${i + 1}" data-c="${i}" maxlength="30" required value="${esc(x.nome)}">${x.marcas.map((m, k) => `<input aria-label="Marca ${k + 1} da categoria ${i + 1}" data-c="${i}" data-m="${k}" maxlength="30" required value="${esc(m)}">`).join('')}</fieldset>`).join('')}</div><p class="erro" role="alert"></p><div class="bts"><button class="bt">Salvar copa</button><button class="bt vaz" type="button" id="ceS">Sortear de novo</button><button class="bt vaz" type="button" data-x>Cancelar</button></div></form>`;
         $('#ceS', dlg).onclick = () => { t = $('#ceT', dlg).value; g = sortear({ grupos: g }); des(); $('#ceS', dlg).focus(); };
         $('form', dlg).onsubmit = e => { e.preventDefault(); ocupado(e.submitter, async () => { $$('[data-c]', dlg).forEach(i => { const v = i.value.trim(); i.dataset.m === undefined ? g[i.dataset.c].nome = v : g[i.dataset.c].marcas[i.dataset.m] = v; }); const er = erroGrupos(g); if (er) throw new Error(er); await D.editarCopa(c, $('#ceT', dlg).value.trim(), g); dlg.close(); recado('Copa salva.'); await pagina(); }, $('.erro', dlg)); }; };
       des(); dlg.showModal();
@@ -167,5 +177,5 @@
     }
     return { pagina, chamada, gosto: id => com('Gosto', () => window.Gosto.pagina(main, E, { eu: eu(), nomeM, taca: TACA }, id)) };
   }
-  window.Copa = { criar, CARD, BANCO, sortear, apurar, lado, resDe, campeaDe, forca, segundaDe, mais, hoje, erroGrupos, JOGOS, marcas };
+  window.Copa = { criar, CARD, BANCO, NIVEIS, sortear, apurar, lado, resDe, campeaDe, forca, segundaDe, mais, hoje, erroGrupos, JOGOS, marcas };
 })();

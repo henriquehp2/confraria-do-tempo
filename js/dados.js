@@ -116,7 +116,7 @@
     D.salvarModelo = async m => { const v = {}; CM.forEach(c => { if (m[c] !== undefined) v[c] = m[c]; }); return ver(m.id ? await sb.from('modelos').update(v).eq('id', m.id).select().single() : await sb.from('modelos').insert(v).select().single()); };
     D.excluirModelo = async id => ver(await sb.from('modelos').delete().eq('id', id));
     D.pecas = async () => { const [a, b] = await Promise.all([tudo('pecas'), tudo('pecas_privado', 'peca_id')]); const mp = new Map(b.map(x => [x.peca_id, x])); return a.map(p => ({ ...p, ...priv(mp.get(p.id) || {}) })); };
-    const CP = ['modelo_id', 'situacao', 'apelido', 'estado', 'adquirido_em', 'revisao_em', 'notas', 'visivel', 'fotos', 'capa', 'autenticidade', 'ano_fab', 'para_troca', 'publica', 'usos'];
+    const CP = ['modelo_id', 'situacao', 'apelido', 'estado', 'adquirido_em', 'revisao_em', 'notas', 'visivel', 'fotos', 'capa', 'autenticidade', 'ano_fab', 'para_troca', 'publica', 'usos', 'prazo'];
     const priv = p => ({ valor_pago: p.valor_pago ?? null, valor_estimado: p.valor_estimado ?? null, serie: p.serie || '', loja: p.loja || '', notas_privadas: p.notas_privadas || '', motivo: p.motivo || '', avaliacao: p.avaliacao || null, fiel: p.fiel || null });
     D.salvarPeca = async p => { const v = {}; CP.forEach(c => { if (p[c] !== undefined) v[c] = p[c]; }); const r = ver(p.id ? await sb.from('pecas').update(v).eq('id', p.id).select().single() : await sb.from('pecas').insert(v).select().single()); ver(await sb.from('pecas_privado').upsert({ peca_id: r.id, ...priv(p) })); return { ...r, ...priv(p) }; };
     D.excluirPeca = async p => { if (p.fotos?.length) await sb.storage.from('fotos').remove(p.fotos.map(f => f.caminho)); ver(await sb.from('pecas').delete().eq('id', p.id)); };
