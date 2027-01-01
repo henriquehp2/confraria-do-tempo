@@ -95,15 +95,17 @@
 
   /* ---------- modo confraria ---------- */
   function confraria() {
-    const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseChave), D = { modo: 'confraria', sb }; let eu = null; const urls = new Map();
+    /* o Supabase apaga o # do endereço ao abrir: anota antes o que o link do e-mail trouxe */
+    const veio = new URLSearchParams(location.hash.slice(1)), volta = { senha: veio.get('type') === 'recovery' && veio.has('access_token'), erro: veio.has('error_code') || veio.has('error') };
+    const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseChave), D = { modo: 'confraria', sb, volta }; let eu = null; const urls = new Map();
     const ver = r => { if (r.error) throw new Error(traduz(r.error)); return r.data; };
-    const traduz = e => { const m = e.message || String(e); return /Invalid login/i.test(m) ? 'E-mail ou senha incorretos.' : /already registered/i.test(m) ? 'Este e-mail já tem conta. Use Entrar.' : /not confirmed/i.test(m) ? 'Confirme o e-mail pelo link que você recebeu.' : /at least|weak/i.test(m) ? 'Senha fraca. Use pelo menos 8 caracteres.' : /rate limit|security purposes/i.test(m) ? 'Muitas tentativas. Aguarde alguns minutos.' : /fetch|network/i.test(m) ? 'Sem conexão com o banco. Se o site ficou mais de uma semana parado, reative o projeto no Supabase.' : m; };
+    const traduz = e => { const m = e.message || String(e); return /Invalid login/i.test(m) ? 'E-mail ou senha incorretos.' : /already registered/i.test(m) ? 'Este e-mail já tem conta. Use Entrar.' : /not confirmed/i.test(m) ? 'Confirme o e-mail pelo link que você recebeu.' : /at least|weak/i.test(m) ? 'Senha fraca. Use pelo menos 8 caracteres.' : /different from the old/i.test(m) ? 'A senha nova precisa ser diferente da atual.' : /session missing|session_not_found/i.test(m) ? 'O link venceu. Peça outro em Esqueci a senha.' : /error sending|not authorized/i.test(m) ? 'O e-mail não pôde ser enviado agora. Tente mais tarde ou fale com a confraria.' : /rate limit|security purposes/i.test(m) ? 'Muitas tentativas. Aguarde alguns minutos.' : /fetch|network/i.test(m) ? 'Sem conexão com o banco. Se o site ficou mais de uma semana parado, reative o projeto no Supabase.' : m; };
     D.iniciar = async () => { const { data } = await sb.auth.getSession(); return data.session ? D.perfil(data.session.user.id) : null; };
     D.perfil = async id => { const v = ver(await sb.from('perfis').select('*').eq('id', id).maybeSingle()); eu = v; return v; };
     D.aoRecuperar = f => sb.auth.onAuthStateChange(ev => { if (ev === 'PASSWORD_RECOVERY') setTimeout(f, 0); });
     D.entrar = async (email, password) => { const d = ver(await sb.auth.signInWithPassword({ email, password })); return D.perfil(d.user.id); };
     D.cadastrar = async (nome, email, password) => { const d = ver(await sb.auth.signUp({ email, password, options: { data: { nome }, emailRedirectTo: location.href.split('#')[0] } })); return d.session ? D.perfil(d.user.id) : null; };
-    D.esqueci = async email => ver(await sb.auth.resetPasswordForEmail(email, { redirectTo: location.href.split('#')[0] }));
+    D.esqueci = async email => ver(await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname }));
     D.novaSenha = async password => ver(await sb.auth.updateUser({ password }));
     D.sair = async () => { await sb.auth.signOut(); eu = null; urls.clear(); };
     D.salvarPerfil = async p => { ver(await sb.from('perfis').update(Object.fromEntries(['nome', 'cidade', 'sobre', 'foto', 'destaque', 'vistos', 'maleta'].filter(k => p[k] !== undefined).map(k => [k, p[k]]))).eq('id', eu.id)); return D.perfil(eu.id); };
