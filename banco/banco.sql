@@ -229,6 +229,7 @@ begin
   insert into public.trocas (de, para, vez) values (eu, p_para, p_para) returning id into novo;
   insert into public.trocas_lances (troca_id, autor, dou, quero, dou_um, quero_um, mensagem)
   values (novo, eu, a, b, coalesce(p_dou_um, false) and jsonb_array_length(a) > 1, coalesce(p_quero_um, false) and jsonb_array_length(b) > 1, left(coalesce(p_mensagem, ''), 600));
+  perform public.troca_avisar(novo, 'troca_proposta');
   return novo;
 end $$;
 
@@ -248,6 +249,7 @@ begin
 
   if p_acao = 'recusar' then
     update public.trocas set status = 'recusada', vez = null, resposta = left(coalesce(p_mensagem, ''), 600), atualizado_em = now() where id = t.id;
+    perform public.troca_avisar(t.id, 'troca_recusada');
 
   elsif p_acao = 'cancelar' then
     if t.vez = eu then raise exception 'Para encerrar, recuse a proposta.'; end if;
@@ -260,6 +262,7 @@ begin
     insert into public.trocas_lances (troca_id, autor, dou, quero, dou_um, quero_um, mensagem)
     values (t.id, eu, a, b, coalesce(p_dou_um, false) and jsonb_array_length(a) > 1, coalesce(p_quero_um, false) and jsonb_array_length(b) > 1, left(coalesce(p_mensagem, ''), 600));
     update public.trocas set vez = outro, atualizado_em = now() where id = t.id;
+    perform public.troca_avisar(t.id, 'troca_contra');
 
   elsif p_acao = 'aceitar' then
     perform pg_advisory_xact_lock(71002);
@@ -272,6 +275,7 @@ begin
     a := public.troca_itens(pd, eu); b := public.troca_itens(pq, outro);
     update public.trocas set status = 'aceita', vez = null, resposta = left(coalesce(p_mensagem, ''), 600), atualizado_em = now(),
       fechado = case when t.de = eu then jsonb_build_object('de', a, 'para', b) else jsonb_build_object('de', b, 'para', a) end where id = t.id;
+    perform public.troca_avisar(t.id, 'troca_aceita');
 
   elsif p_acao = 'desfazer' then
     if t.status <> 'aceita' then raise exception 'Só um acordo fechado pode ser desfeito.'; end if;
@@ -693,6 +697,10 @@ language sql immutable set search_path = '' as $fn$
       when 'votacao' then 'Votação aberta: entrada de ' || (d->>'nome')
       when 'em_votacao' then 'Seu cadastro está em votação'
       when 'decidir' then 'Falta a sua decisão: ' || (d->>'nome')
+      when 'troca_proposta' then (d->>'nome') || ' propôs uma troca'
+      when 'troca_contra' then (d->>'nome') || ' fez uma contraproposta'
+      when 'troca_aceita' then (d->>'nome') || ' aceitou a troca'
+      when 'troca_recusada' then (d->>'nome') || ' recusou a troca'
       when 'backup' then 'O backup da Confraria do Tempo está parado'
       when 'recusado' then 'Resultado do seu pedido na Confraria do Tempo' end as a,
     case tipo
@@ -705,6 +713,10 @@ language sql immutable set search_path = '' as $fn$
       when 'votacao' then 'Olá, ' || (d->>'membro') || '.' || E'\n\n' || (d->>'nome') || ', de ' || (d->>'cidade') || ', quer entrar na confraria a convite de ' || (d->>'padrinho') || '.' || E'\n\nVote até ' || (d->>'ate') || E':\n' || (d->>'site') || '#confrades'
       when 'em_votacao' then 'Olá, ' || (d->>'nome') || '.' || E'\n\nSeu convite foi confirmado, e os membros estão votando a sua entrada até ' || (d->>'ate') || '. O resultado chega por e-mail.'
       when 'decidir' then 'A votação sobre ' || (d->>'nome') || ' terminou sem decisão: ' || (d->>'sim') || ' a favor e ' || (d->>'nao') || ' contra. É preciso ter pelo menos 3 votos e não haver empate.' || E'\n\nDecida em:\n' || (d->>'site') || '#confrades'
+      when 'troca_proposta' then 'Olá, ' || (d->>'membro') || '.' || E'\n\n' || (d->>'nome') || ' propôs uma troca com você.' || E'\n\n' || (d->>'itens') || case when (d->>'recado')::boolean then E'\n\nHá um recado para você no site.' else '' end || E'\n\nVeja e responda em:\n' || (d->>'site') || '#trocas'
+      when 'troca_contra' then 'Olá, ' || (d->>'membro') || '.' || E'\n\n' || (d->>'nome') || ' fez uma contraproposta. A troca agora seria assim:' || E'\n\n' || (d->>'itens') || case when (d->>'recado')::boolean then E'\n\nHá um recado para você no site.' else '' end || E'\n\nVeja e responda em:\n' || (d->>'site') || '#trocas'
+      when 'troca_aceita' then 'Olá, ' || (d->>'membro') || '.' || E'\n\n' || (d->>'nome') || ' aceitou a troca. O acordo ficou assim:' || E'\n\n' || (d->>'itens') || case when (d->>'recado')::boolean then E'\n\nHá um recado para você no site.' else '' end || E'\n\nCombinem a entrega e depois registrem a troca em:\n' || (d->>'site') || '#trocas'
+      when 'troca_recusada' then 'Olá, ' || (d->>'membro') || '.' || E'\n\n' || (d->>'nome') || ' recusou esta troca:' || E'\n\n' || (d->>'itens') || case when (d->>'recado')::boolean then E'\n\nHá um recado para você no site.' else '' end || E'\n\nVeja em:\n' || (d->>'site') || '#trocas'
       when 'backup' then 'O backup semanal não dá certo há mais de 8 dias. Último backup completo: ' || (d->>'quando') || E'.\n\nAbra o script do backup em https://script.google.com e execute "fazerBackup" para ver o erro. A situação aparece em Administração, na página:\n' || (d->>'site') || '#confrades'
       when 'recusado' then 'Olá, ' || (d->>'nome') || '.' || E'\n\nDesta vez, seu cadastro na Confraria do Tempo não foi aprovado. Seu telefone e seu endereço foram apagados do site.\n\nAgradecemos o interesse.' end as c) t $fn$;
 create or replace function public.avisar(p_para text, p_tipo text, p_dados jsonb) returns void
@@ -1182,3 +1194,38 @@ exception when others then raise warning 'backup_vigiar: %', sqlerrm; end $$;
 revoke execute on function public.backup_chave(text), public.backup_situacao(boolean), public.backup(text, text, integer, jsonb), public.foto_backup(), public.backup_vigiar() from public, anon, authenticated;
 grant execute on function public.backup_situacao(boolean) to authenticated;
 grant execute on function public.backup(text, text, integer, jsonb), public.foto_backup() to anon;
+
+-- Avisos de troca por e-mail: só a outra pessoa recebe, sem valores, telefone, endereço nem o recado escrito.
+-- Nomes dos modelos fixos do site. Precisam ficar iguais aos de js/catalogo.js.
+create or replace function public.modelo_nome(p_id text) returns text
+language sql stable security definer set search_path = '' as $$
+  select left(regexp_replace(coalesce((select m.marca || ' ' || m.nome from public.modelos m where m.id::text = p_id), ('{"cartier-wsta0041": "Cartier Tank Must (grande)", "cartier-wsta0040": "Cartier Tank Must (extragrande)", "cartier-wssa0018": "Cartier Santos de Cartier (grande)", "casio-f91w": "Casio F-91W", "casio-a158w": "Casio A158W", "casio-dw5600e": "Casio G-Shock DW-5600E", "casio-ga2100": "Casio G-Shock GA-2100", "citizen-bn0150": "Citizen Promaster Diver", "citizen-bn0151": "Citizen Promaster Diver", "citizen-nj0150": "Citizen Tsuyosa", "gs-sbga211": "Grand Seiko Snowflake", "hamilton-h69439931": "Hamilton Khaki Field Mechanical", "iwc-iw328201": "IWC Pilot''s Watch Mark XX", "longines-l37814566": "Longines HydroConquest", "longines-l37814966": "Longines HydroConquest", "nomos-tangente38": "Nomos Tangente 38", "omega-speedmaster-3861": "Omega Speedmaster Moonwatch", "omega-seamaster-azul": "Omega Seamaster Diver 300M", "omega-seamaster-preto": "Omega Seamaster Diver 300M", "orient-kamasu-preto": "Orient Kamasu (Mako III)", "orient-kamasu-azul": "Orient Kamasu (Mako III)", "orient-kamasu-verde": "Orient Kamasu (Mako III)", "orient-bambino38": "Orient Bambino 38", "rolex-124060": "Rolex Submariner", "rolex-126610ln": "Rolex Submariner Date", "rolex-124270": "Rolex Explorer", "rolex-126500ln": "Rolex Cosmograph Daytona (branco)", "rolex-126710blro": "Rolex GMT-Master II", "rolex-126234": "Rolex Datejust 36", "seiko-skx007": "Seiko SKX007", "seiko-srpd55": "Seiko 5 Sports", "seiko-srpe55": "Seiko 5 Sports 40 mm", "seiko-ssk001": "Seiko 5 Sports GMT", "seiko-ssk003": "Seiko 5 Sports GMT", "seiko-snk809": "Seiko 5 Militar", "seiko-srpb41": "Seiko Presage Cocktail Time", "seiko-srpb43": "Seiko Presage Cocktail Time", "seiko-spb143": "Seiko Prospex Diver 1965", "seiko-spb121": "Seiko Prospex Alpinist", "swatch-moonswatch": "Swatch MoonSwatch Mission to the Moon", "tag-monaco": "TAG Heuer Monaco Calibre 11", "tissot-prx-azul": "Tissot PRX Powermatic 80", "tissot-prx-preto": "Tissot PRX Powermatic 80", "tudor-bb58-preto": "Tudor Black Bay 58", "tudor-bb58-azul": "Tudor Black Bay 58", "tudor-pelagos39": "Tudor Pelagos 39"}'::jsonb)->>p_id, 'Relógio do acervo'), '\s+', ' ', 'g'), 160) $$;
+
+create or replace function public.troca_lista(p_rotulo text, p_itens jsonb, p_um boolean) returns text
+language sql stable security definer set search_path = '' as $$
+  select case when count(*) = 1 then p_rotulo || ': ' || max(n) else p_rotulo || case when p_um then ' um destes' else '' end || E':\n- ' || string_agg(n, E'\n- ' order by o) end
+    from (select public.modelo_nome(i->>'modelo_id') n, o from jsonb_array_elements(p_itens) with ordinality e(i, o)) x $$;
+
+create or replace function public.troca_avisar(p_troca uuid, p_tipo text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare eu uuid := auth.uid(); t public.trocas; l public.trocas_lances; outro uuid; rec jsonb; ent jsonb; rec_um boolean := false; ent_um boolean := false;
+begin
+  select * into t from public.trocas where id = p_troca; outro := case when t.de = eu then t.para else t.de end;
+  select * into l from public.trocas_lances where troca_id = t.id order by id desc limit 1;
+  -- até 10 avisos por dia de um membro para o mesmo colega
+  if (select count(*) from public.trocas_lances x join public.trocas y on y.id = x.troca_id where x.autor = eu and outro in (y.de, y.para) and x.criado_em > now() - interval '1 day')
+    + (select count(*) from public.trocas y where eu in (y.de, y.para) and outro in (y.de, y.para) and y.status in ('aceita', 'recusada', 'concluida') and y.atualizado_em > now() - interval '1 day'
+        and (select x.autor from public.trocas_lances x where x.troca_id = y.id order by x.id desc limit 1) = outro) > 10 then return; end if;
+  -- sempre do ponto de vista de quem recebe o e-mail
+  if p_tipo = 'troca_aceita' then
+    rec := t.fechado->(case when t.de = eu then 'de' else 'para' end); ent := t.fechado->(case when t.de = eu then 'para' else 'de' end);
+  elsif l.autor = eu then rec := l.dou; rec_um := l.dou_um; ent := l.quero; ent_um := l.quero_um;
+  else rec := l.quero; rec_um := l.quero_um; ent := l.dou; ent_um := l.dou_um; end if;
+  perform public.avisar(u.email, p_tipo, jsonb_build_object(
+      'nome', coalesce((select nullif(trim(regexp_replace(nome, '\s+', ' ', 'g')), '') from public.perfis where id = eu), 'Um confrade'), 'membro', coalesce(nullif(trim(regexp_replace(p.nome, '\s+', ' ', 'g')), ''), 'confrade'),
+      'itens', public.troca_lista('Você recebe', rec, rec_um) || E'\n' || public.troca_lista('Você entrega', ent, ent_um),
+      'recado', case when p_tipo in ('troca_proposta', 'troca_contra') then l.mensagem <> '' else t.resposta <> '' end))
+    from public.perfis p join auth.users u on u.id = p.id where p.id = outro and p.aprovado;
+-- um problema no aviso não pode impedir a troca
+exception when others then raise warning 'troca_avisar: %', sqlerrm; end $$;
+revoke execute on function public.modelo_nome(text), public.troca_lista(text, jsonb, boolean), public.troca_avisar(uuid, text) from public, anon, authenticated;
