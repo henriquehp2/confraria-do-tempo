@@ -693,6 +693,7 @@ language sql immutable set search_path = '' as $fn$
       when 'votacao' then 'Votação aberta: entrada de ' || (d->>'nome')
       when 'em_votacao' then 'Seu cadastro está em votação'
       when 'decidir' then 'Falta a sua decisão: ' || (d->>'nome')
+      when 'backup' then 'O backup da Confraria do Tempo está parado'
       when 'recusado' then 'Resultado do seu pedido na Confraria do Tempo' end as a,
     case tipo
       when 'novo' then (d->>'nome') || ', de ' || (d->>'cidade') || ', pediu para entrar na confraria.' || E'\n\nVeja o cadastro e responda em:\n' || (d->>'site') || '#confrades'
@@ -704,6 +705,7 @@ language sql immutable set search_path = '' as $fn$
       when 'votacao' then 'Olá, ' || (d->>'membro') || '.' || E'\n\n' || (d->>'nome') || ', de ' || (d->>'cidade') || ', quer entrar na confraria a convite de ' || (d->>'padrinho') || '.' || E'\n\nVote até ' || (d->>'ate') || E':\n' || (d->>'site') || '#confrades'
       when 'em_votacao' then 'Olá, ' || (d->>'nome') || '.' || E'\n\nSeu convite foi confirmado, e os membros estão votando a sua entrada até ' || (d->>'ate') || '. O resultado chega por e-mail.'
       when 'decidir' then 'A votação sobre ' || (d->>'nome') || ' terminou sem decisão: ' || (d->>'sim') || ' a favor e ' || (d->>'nao') || ' contra. É preciso ter pelo menos 3 votos e não haver empate.' || E'\n\nDecida em:\n' || (d->>'site') || '#confrades'
+      when 'backup' then 'O backup semanal não dá certo há mais de 8 dias. Último backup completo: ' || (d->>'quando') || E'.\n\nAbra o script do backup em https://script.google.com e execute "fazerBackup" para ver o erro. A situação aparece em Administração, na página:\n' || (d->>'site') || '#confrades'
       when 'recusado' then 'Olá, ' || (d->>'nome') || '.' || E'\n\nDesta vez, seu cadastro na Confraria do Tempo não foi aprovado. Seu telefone e seu endereço foram apagados do site.\n\nAgradecemos o interesse.' end as c) t $fn$;
 create or replace function public.avisar(p_para text, p_tipo text, p_dados jsonb) returns void
 language plpgsql security definer set search_path = '' as $$
@@ -883,7 +885,7 @@ declare r jsonb;
 begin
   if p_chave is null or not exists (select 1 from public.ajustes where chave = 'correio' and valor = p_chave) then raise exception 'Chave inválida.'; end if;
   insert into public.ajustes values ('correio_visto', now()::text) on conflict (chave) do update set valor = excluded.valor;
-  perform public.pedidos_apurar(); delete from public.correio where criado_em < now() - interval '60 days';
+  perform public.pedidos_apurar(); perform public.backup_vigiar(); delete from public.correio where criado_em < now() - interval '60 days';
   -- reserva por 20 minutos, para nenhum e-mail sair duas vezes; o que passou de 7 dias não é mais enviado
   with x as (update public.correio c set apos = now() + interval '20 minutes', tentativas = tentativas + 1 where c.id in (select id from public.correio where situacao = 'fila' and apos <= now() and criado_em > now() - interval '7 days' order by id limit 20 for update skip locked) returning c.*)
   select jsonb_agg(jsonb_build_object('id', id, 'para', para, 'assunto', assunto, 'corpo', corpo) order by id) into r from x;
@@ -1111,3 +1113,72 @@ begin
 end $$;
 revoke execute on function public.base_total(), public.base_buscar(text, integer), public.base_usar(integer), public.modelo_3d(uuid, jsonb) from public, anon;
 grant execute on function public.base_total(), public.base_buscar(text, integer), public.base_usar(integer), public.modelo_3d(uuid, jsonb) to authenticated;
+
+-- Backup: um script na conta Google da administração copia os dados e as fotos para o Google Drive.
+-- O banco guarda só o resumo (SHA-256) da chave. Quem tem a chave pode ler tudo, mas não muda nada além da data do último backup.
+create or replace function public.backup_chave(p_chave text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select char_length(coalesce(p_chave, '')) = 64 and exists (select 1 from public.ajustes where chave = 'backup' and valor = encode(sha256(convert_to(p_chave, 'UTF8')), 'hex')) $$;
+
+-- Para a administração: situação do backup e, quando pedido, uma chave nova, que aparece só nessa hora
+create or replace function public.backup_situacao(p_nova boolean) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare k text;
+begin
+  if not public.eu_admin() then raise exception 'Só a administração configura o backup.'; end if;
+  if p_nova then
+    k := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+    insert into public.ajustes values ('backup', encode(sha256(convert_to(k, 'UTF8')), 'hex')), ('backup_desde', now()::text) on conflict (chave) do update set valor = excluded.valor;
+    delete from public.ajustes where chave = 'backup_avisado';
+  end if;
+  return jsonb_build_object('chave', k, 'email', (select email from auth.users where id = auth.uid()), 'desde', (select valor from public.ajustes where chave = 'backup_desde'),
+    'visto', (select valor from public.ajustes where chave = 'backup_visto'), 'info', (select valor::jsonb from public.ajustes where chave = 'backup_info'));
+end $$;
+
+-- Para o script: 'tabelas' (tudo de uma vez), 'base' (em partes), 'fotos' (lista) e 'feito' (registra o sucesso)
+create or replace function public.backup(p_chave text, p_parte text, p_apos integer default 0, p_info jsonb default null) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare r jsonb; q text;
+begin
+  if not public.backup_chave(p_chave) then raise exception 'Chave inválida.'; end if;
+  if p_parte = 'tabelas' then
+    -- tabela nova entra sozinha; ficam de fora as chaves, a fila de e-mails, as buscas temporárias e a base grande, que vai à parte
+    select string_agg(format('select %L::text t, (select coalesce(jsonb_agg(to_jsonb(x)), ''[]''::jsonb) from public.%I x) l', c.relname, c.relname), ' union all ' order by c.relname) into q
+      from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and not c.relispartition and c.relname not in ('ajustes', 'correio', 'buscas', 'buscas_dia', 'base_modelos');
+    -- uma consulta só, para as tabelas saírem todas do mesmo instante
+    execute 'select jsonb_build_object(''em'', now(), ''tabelas'', (select jsonb_object_agg(t, l) from (' || q || ') y), ''contas'', (select coalesce(jsonb_agg(jsonb_build_object(''id'', id, ''email'', email, ''criado_em'', created_at, ''confirmado_em'', email_confirmed_at) order by created_at), ''[]''::jsonb) from auth.users where email is not null))' into r;
+  elsif p_parte = 'base' then
+    select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]'::jsonb) into r from (select * from public.base_modelos where id > p_apos order by id limit 4000) x;
+  elsif p_parte = 'fotos' then
+    select coalesce(jsonb_agg(jsonb_build_object('c', name, 't', (metadata->>'size')::bigint) order by name), '[]'::jsonb) into r from storage.objects where bucket_id = 'fotos';
+  elsif p_parte = 'feito' then
+    if jsonb_typeof(p_info) is distinct from 'object' or pg_column_size(p_info) > 2000 then raise exception 'Resumo inválido.'; end if;
+    insert into public.ajustes values ('backup_visto', now()::text), ('backup_info', p_info::text) on conflict (chave) do update set valor = excluded.valor;
+    delete from public.ajustes where chave = 'backup_avisado'; r := 'true'::jsonb;
+  else raise exception 'Parte desconhecida.'; end if;
+  return r;
+end $$;
+
+-- As fotos saem pelo armazenamento, com a chave no cabeçalho do pedido
+create or replace function public.foto_backup() returns boolean
+language plpgsql stable security definer set search_path = '' as $$
+begin return public.backup_chave(nullif(current_setting('request.headers', true), '')::jsonb->>'x-backup-chave');
+exception when others then return false; end $$;
+drop policy if exists fotos_ler_backup on storage.objects;
+create policy fotos_ler_backup on storage.objects for select to anon using (bucket_id = 'fotos' and (select public.foto_backup()));
+
+-- Se o backup ficar mais de 8 dias sem dar certo, a fila de e-mails avisa a administração, uma vez por semana
+create or replace function public.backup_vigiar() returns void
+language plpgsql security definer set search_path = '' as $$
+declare u timestamptz; a timestamptz;
+begin
+  select max(valor::timestamptz) into u from public.ajustes where chave in ('backup_visto', 'backup_desde');
+  if u is null or u > now() - interval '8 days' then return; end if;
+  select valor::timestamptz into a from public.ajustes where chave = 'backup_avisado'; if a > now() - interval '7 days' then return; end if;
+  insert into public.ajustes values ('backup_avisado', now()::text) on conflict (chave) do update set valor = excluded.valor;
+  perform public.avisar_admin('backup', jsonb_build_object('quando', coalesce((select to_char(valor::timestamptz at time zone 'America/Fortaleza', 'DD/MM/YYYY') from public.ajustes where chave = 'backup_visto'), 'nunca')));
+-- um problema aqui não pode parar os e-mails
+exception when others then raise warning 'backup_vigiar: %', sqlerrm; end $$;
+revoke execute on function public.backup_chave(text), public.backup_situacao(boolean), public.backup(text, text, integer, jsonb), public.foto_backup(), public.backup_vigiar() from public, anon, authenticated;
+grant execute on function public.backup_situacao(boolean) to authenticated;
+grant execute on function public.backup(text, text, integer, jsonb), public.foto_backup() to anon;
