@@ -1,0 +1,33 @@
+{
+  "id": "/confraria-do-tempo/",
+  "name": "Confraria do Tempo",
+  "short_name": "Confraria",
+  "description": "Acervo de modelos e coleções pessoais de relógios, com cada peça em 3D.",
+  "lang": "pt-BR",
+  "dir": "ltr",
+  "start_url": "/confraria-do-tempo/",
+  "scope": "/confraria-do-tempo/",
+  "display": "standalone",
+  "background_color": "#08090b",
+  "theme_color": "#08090b",
+  "icons": [
+    {
+      "src": "icones/icone-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icones/icone-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icones/icone-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
